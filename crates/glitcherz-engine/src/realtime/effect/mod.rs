@@ -58,8 +58,8 @@ pub enum BuiltinEffectKind {
     Saturation,
     /// Lookahead ceiling keeper.
     Limiter,
-    /// Two-input ring modulator (Z0 validation effect).
-    RingMod,
+    /// Two-input ring/AM modulator (F-052; upgraded from the Z0 ring mod).
+    Modulator,
     /// 16-band vocoder: carrier on Main, modulator on Mod (Z2).
     Vocoder,
 }
@@ -77,7 +77,7 @@ impl BuiltinEffectKind {
         BuiltinEffectKind::Phaser,
         BuiltinEffectKind::Saturation,
         BuiltinEffectKind::Limiter,
-        BuiltinEffectKind::RingMod,
+        BuiltinEffectKind::Modulator,
         BuiltinEffectKind::Vocoder,
     ];
 
@@ -86,7 +86,7 @@ impl BuiltinEffectKind {
     /// means touching every static descriptor table.
     pub const fn audio_inputs(self) -> u8 {
         match self {
-            BuiltinEffectKind::RingMod
+            BuiltinEffectKind::Modulator
             | BuiltinEffectKind::Compressor
             | BuiltinEffectKind::Vocoder => 2,
             _ => 1,
@@ -106,7 +106,7 @@ impl BuiltinEffectKind {
             BuiltinEffectKind::Phaser => &crate::realtime::phaser::DESCRIPTOR,
             BuiltinEffectKind::Saturation => &crate::realtime::saturation::DESCRIPTOR,
             BuiltinEffectKind::Limiter => &crate::realtime::limiter::DESCRIPTOR,
-            BuiltinEffectKind::RingMod => &crate::realtime::ring_mod::DESCRIPTOR,
+            BuiltinEffectKind::Modulator => &crate::realtime::modulator::DESCRIPTOR,
             BuiltinEffectKind::Vocoder => &crate::realtime::vocoder::DESCRIPTOR,
         }
     }

@@ -12,9 +12,9 @@ use std::sync::Arc;
 
 use glitcherz_engine::realtime::{
     BitcrusherProcessor, BuiltinEffectKind, ChorusProcessor, CompressorProcessor, DelayProcessor,
-    EffectDescriptor, EffectMeters, EqProcessor, FlangerProcessor, LimiterProcessor, ParamId,
-    ParamSpec, PhaserProcessor, Processor, ReverbProcessor, RingModProcessor, SaturationProcessor,
-    Unit, VocoderProcessor,
+    EffectDescriptor, EffectMeters, EqProcessor, FlangerProcessor, LimiterProcessor,
+    ModulatorProcessor, ParamId, ParamSpec, PhaserProcessor, Processor, ReverbProcessor,
+    SaturationProcessor, Unit, VocoderProcessor,
 };
 use glitcherz_model::{BuiltinEffectKind as DocEffectKind, EffectParams};
 
@@ -40,7 +40,7 @@ pub fn engine_kind(params: &EffectParams) -> BuiltinEffectKind {
         DocEffectKind::Phaser => BuiltinEffectKind::Phaser,
         DocEffectKind::Saturation => BuiltinEffectKind::Saturation,
         DocEffectKind::Limiter => BuiltinEffectKind::Limiter,
-        DocEffectKind::RingMod => BuiltinEffectKind::RingMod,
+        DocEffectKind::Modulator => BuiltinEffectKind::Modulator,
 
         DocEffectKind::Vocoder => BuiltinEffectKind::Vocoder,
     }
@@ -64,7 +64,7 @@ pub fn default_params(kind: DocEffectKind) -> EffectParams {
         DocEffectKind::Phaser => EffectParams::Phaser(Box::default()),
         DocEffectKind::Saturation => EffectParams::Saturation(Box::default()),
         DocEffectKind::Limiter => EffectParams::Limiter(Box::default()),
-        DocEffectKind::RingMod => EffectParams::RingMod(Box::default()),
+        DocEffectKind::Modulator => EffectParams::Modulator(Box::default()),
 
         DocEffectKind::Vocoder => EffectParams::Vocoder(Box::default()),
     }
@@ -98,7 +98,7 @@ pub fn processor(params: &EffectParams, sample_rate: f32) -> BuiltinProcessor {
             meters = Some(handle.clone());
             Box::new(LimiterProcessor::with_meters(sample_rate, Some(handle)))
         }
-        BuiltinEffectKind::RingMod => Box::new(RingModProcessor::new(sample_rate)),
+        BuiltinEffectKind::Modulator => Box::new(ModulatorProcessor::new(sample_rate)),
 
         BuiltinEffectKind::Vocoder => Box::new(VocoderProcessor::new(sample_rate)),
     };

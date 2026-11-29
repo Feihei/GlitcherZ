@@ -28,8 +28,8 @@ use glitcherz_engine::realtime::context::ProcessContext;
 use glitcherz_engine::realtime::processor::Processor;
 use glitcherz_engine::realtime::{
     BitcrusherProcessor, ChorusProcessor, CompressorProcessor, DelayProcessor, EffectMeters,
-    EqProcessor, FlangerProcessor, LimiterProcessor, ModalProcessor, OrganProcessor,
-    PhaserProcessor, PluckProcessor, ReverbProcessor, RingModProcessor, SaturationProcessor,
+    EqProcessor, FlangerProcessor, LimiterProcessor, ModalProcessor, ModulatorProcessor,
+    OrganProcessor, PhaserProcessor, PluckProcessor, ReverbProcessor, SaturationProcessor,
     VocoderProcessor, WavetableProcessor,
 };
 
@@ -250,7 +250,7 @@ fn built_in_effects_are_allocation_free() {
 
     // Z0: the two-buffer path must stay allocation-free too. The graph owns
     // the aux scratch; the processor only reads it.
-    let mut ring = RingModProcessor::new(SR);
+    let mut ring = ModulatorProcessor::new(SR);
     let mut main = fixture();
     let aux = fixture();
     for _ in 0..2 {
@@ -262,7 +262,7 @@ fn built_in_effects_are_allocation_free() {
         ring.set_param(ParamId::BuiltinParam(0), (block as f32 * 0.37).sin());
         ring.process_with_aux(&ctx(), &mut main, Some(&aux));
     }
-    assert_zero_alloc(&scope, "RingModProcessor process_with_aux");
+    assert_zero_alloc(&scope, "ModulatorProcessor process_with_aux");
 
     // Z1: the sidechain compressor reads a second buffer instead of the
     // programme; the keyed branch must not allocate either.

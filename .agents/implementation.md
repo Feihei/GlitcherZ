@@ -74,6 +74,7 @@
 | F-049 | Editor 单一画布：curve 焦点并入钢琴卷帘 + 曲线写时增长 | EDIT / UI | `editor-curve-focus.md` | ✅ |
 | F-050 | 平台键位与提示修缮（macOS `Cmd` 化 / 捏合 / 插件默认目录 / 文案） | UI / PLUG | `platform-keys.md` | ✅ |
 | F-051 | macOS `.app` 打包与未签名安装指引 | IO | `macos-app-bundle.md` | ✅ |
+| F-052 | Modulator（Ring/AM 合一，depth 连续覆盖） | MIX / ENGINE | `modulator.md` | |
 
 > 无独立 spec 的历史条目（transport / 文件管理 U2 / U10 / U14 / I 系列 / B2 / W3a–c 等）保留字母别名，不做回溯编号；新特性一律先写 spec 再领号。
 
@@ -173,6 +174,15 @@
 **`push_node_params` 的重放面**（S2-5b 补齐）：Instrument 按 voice 分流（Builtin → `synth_param_values`；SoundFont → bank/program/gain/bend；Sample → root/play mode/gain；DrumKit → `DrumGain` + 每槽 gain/pan/tune/choke；Clap/Vst3 跳过，参数由宿主面板即时推送）；Effect Builtin → `BuiltinParam` 槽；Arp / Portamento / Env / LFO / CurveMap / Feedback / Input 逐 `ParamId` 推。这些 `set_param` 路径与构造期 `apply_params` 等价（engine crate 内两个入口共用同一套 clamp）。
 
 **验证**：model crate 5 项（`topology_eq` 3 + `engine_topology_eq` 参数跳过 / voice·mixer 身份）；全仓 fmt/clippy/test 绿 + `--seconds 5` 冒烟。App 级"undo 不重建"无法在无窗口环境断言，以判据单测 + 结构（单一 `sync_engine` 入口）兜底。
+
+### F-052 · Modulator（Ring/AM 合一，2026-11-29）
+
+spec `.agents/spec/modulator.md`。结论先行：**不做** ring/amp/FM/phase/vocoder 五合一综合节点——各模式只在「双音频输入」上重合，状态结构与参数集异构（descriptor 是静态 `&'static [ParamSpec]`，装不下模式相关参数集；vocoder 的 16 带 SVF 状态会让 ring 实例陪跑并引入模式切换冷启动）。真正同构的只有 ring 与 AM：`wet = main × (1 − depth·(1 − mod))`，`depth = 1` 即旧 ring、中间值即经典 AM（载波按 `1 − depth` 泄漏）、`depth = 0` 湿路径恒等——一个连续参数覆盖两端，连模式开关都不需要。
+
+- **升级而非新增**：`BuiltinEffectKind::RingMod` / `EffectParams::RingMod(RingModParams)` / `realtime/ring_mod.rs` → `Modulator` / `ModulatorParams { mix, depth }` / `modulator.rs`（`ModulatorProcessor`）。两处 serde 变体均 `#[serde(alias = "ring_mod")]`，旧工程加载不变（先例：Z1 merge 的 `sidechain_compressor`）。`depth` serde 默认 1.0，旧文件（无 depth 字段）升级后行为逐样本一致（零回归）。
+- **缺 Mod 口语义修订（Z-D12）**：调制器全零 → `wet = main × (1 − depth)`。默认 `depth = 1` 输出静音（延续原语义）；`depth < 1` 时衰减直通——AM 的物理直觉。
+- **明确不做**：FM / phase 调制（需延迟线 / 相位状态，另立项且先想清「音频输入做相位调制」的语义）；vocoder 合并；内部调制振荡器。
+- **验收**：modulator 8 项单测（ring 数学 / AM 恒等 / 中点插值 / 缺 Mod 口 depth 两端 / 静音输入 / 满幅 / mix 直通）+ `rt_audit` 改名后零分配 + model RON 往返（tag `modulator`）与旧 tag `ring_mod` 无 depth 加载 → `depth = 1` 零回归锁；`check --workspace --all-targets` / `fmt` / `clippy -D warnings` / `test --workspace` 全绿。
 
 ### Z0：双音频输入口 + Ring Mod（2026-11-08）
 

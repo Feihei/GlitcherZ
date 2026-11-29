@@ -1075,18 +1075,26 @@ impl Default for LimiterParams {
     }
 }
 
-/// Ring modulator parameters (Z0, spec `dual-audio-input.md` Z-D11).
+/// Ring/AM modulator parameters (F-052, spec `modulator.md`; upgraded from
+/// the Z0 ring mod).
+///
+/// The `depth` field defaults to `1.0`, which makes an upgraded pre-F-052
+/// project (no `depth` key) behave exactly like the old ring modulator.
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
-pub struct RingModParams {
-    /// Dry/wet mix (`0` = sample-exact passthrough, `1` = full ring mod).
+pub struct ModulatorParams {
+    /// Dry/wet mix (`0` = sample-exact passthrough, `1` = full modulation).
     #[serde(default = "default_mix_one")]
     pub mix: f32,
+    /// Modulation depth (`1` = ring mod, `0` = bypassed wet path).
+    #[serde(default = "default_mix_one")]
+    pub depth: f32,
 }
 
-impl Default for RingModParams {
+impl Default for ModulatorParams {
     fn default() -> Self {
         Self {
             mix: default_mix_one(),
+            depth: default_mix_one(),
         }
     }
 }
@@ -1194,8 +1202,11 @@ pub enum BuiltinEffectKind {
     Saturation,
     /// Lookahead ceiling keeper.
     Limiter,
-    /// Two-input ring modulator (Z0 validation effect).
-    RingMod,
+    /// Two-input ring/AM modulator (F-052; upgraded from the Z0 ring mod).
+    /// The alias keeps pre-F-052 projects (`kind: "ring_mod"`) loading
+    /// unchanged.
+    #[serde(alias = "ring_mod")]
+    Modulator,
     /// 16-band vocoder: carrier on Main, modulator on Mod (Z2).
     Vocoder,
 }
@@ -1214,7 +1225,7 @@ impl BuiltinEffectKind {
             Self::Phaser => "Phaser",
             Self::Saturation => "Saturation",
             Self::Limiter => "Limiter",
-            Self::RingMod => "Ring Mod",
+            Self::Modulator => "Modulator",
             Self::Vocoder => "Vocoder",
         }
     }
@@ -1222,7 +1233,7 @@ impl BuiltinEffectKind {
     /// Number of audio input ports (Z0). Dual-input effects answer 2.
     pub const fn audio_inputs(self) -> u8 {
         match self {
-            Self::RingMod | Self::Compressor | Self::Vocoder => 2,
+            Self::Modulator | Self::Compressor | Self::Vocoder => 2,
             _ => 1,
         }
     }
@@ -1239,7 +1250,7 @@ impl BuiltinEffectKind {
         BuiltinEffectKind::Phaser,
         BuiltinEffectKind::Saturation,
         BuiltinEffectKind::Limiter,
-        BuiltinEffectKind::RingMod,
+        BuiltinEffectKind::Modulator,
         BuiltinEffectKind::Vocoder,
     ];
 }
@@ -1276,8 +1287,10 @@ pub enum EffectParams {
     Saturation(Box<SaturationParams>),
     /// Lookahead ceiling keeper.
     Limiter(Box<LimiterParams>),
-    /// Two-input ring modulator (Z0).
-    RingMod(Box<RingModParams>),
+    /// Two-input ring/AM modulator (F-052). The alias keeps pre-F-052
+    /// projects (`kind: "ring_mod"`) loading unchanged.
+    #[serde(alias = "ring_mod")]
+    Modulator(Box<ModulatorParams>),
     /// 16-band vocoder: carrier on Main, modulator on Mod (Z2).
     Vocoder(Box<VocoderParams>),
 }
@@ -1302,7 +1315,7 @@ impl EffectParams {
             Self::Phaser(_) => BuiltinEffectKind::Phaser,
             Self::Saturation(_) => BuiltinEffectKind::Saturation,
             Self::Limiter(_) => BuiltinEffectKind::Limiter,
-            Self::RingMod(_) => BuiltinEffectKind::RingMod,
+            Self::Modulator(_) => BuiltinEffectKind::Modulator,
 
             Self::Vocoder(_) => BuiltinEffectKind::Vocoder,
         }
@@ -3702,8 +3715,9 @@ pub fn effect_slot_axis(params: &EffectParams, slot: u8) -> MapSpec {
         (EffectParams::Limiter(_), 1) => M::log(5.0, 1_000.0),
         (EffectParams::Limiter(_), 2) => M::linear(0.0, 1.0),
         (EffectParams::Limiter(_), 3) => M::linear(-12.0, 12.0),
-        // Z0: dry/wet mix of the two-input ring modulator (0..1).
-        (EffectParams::RingMod(_), 0) => M::linear(0.0, 1.0),
+        // F-052: mix (0..1) and depth (0..1) of the two-input modulator.
+        (EffectParams::Modulator(_), 0) => M::linear(0.0, 1.0),
+        (EffectParams::Modulator(_), 1) => M::linear(0.0, 1.0),
         // Z2: attack (ms), release (ms), Q, low band, high band, sibilance,
         // mix, output (dB).
         (EffectParams::Vocoder(_), 0) => M::log(0.5, 100.0),
@@ -3734,7 +3748,7 @@ impl EffectParams {
             Self::Bitcrusher(_) => 4,
             Self::Phaser(_) => 6,
             Self::Saturation(_) => 5,
-            Self::RingMod(_) => 1,
+            Self::Modulator(_) => 2,
             Self::Limiter(_) => 4,
             Self::Vocoder(_) => 8,
         }
@@ -3823,8 +3837,9 @@ impl EffectParams {
                 4 => p.mix,
                 _ => 0.0,
             },
-            Self::RingMod(p) => match slot {
+            Self::Modulator(p) => match slot {
                 0 => p.mix,
+                1 => p.depth,
                 _ => 0.0,
             },
             Self::Limiter(p) => match slot {
@@ -3932,11 +3947,11 @@ impl EffectParams {
                 4 => p.mix = value,
                 _ => {}
             },
-            Self::RingMod(p) => {
-                if slot == 0 {
-                    p.mix = value;
-                }
-            }
+            Self::Modulator(p) => match slot {
+                0 => p.mix = value,
+                1 => p.depth = value,
+                _ => {}
+            },
             Self::Limiter(p) => match slot {
                 0 => p.threshold = value,
                 1 => p.release = value,
@@ -8623,10 +8638,10 @@ mod tests {
             node_id: 4,
             track: 0,
             voice: VoiceSpec::Builtin,
-            params: EffectParams::RingMod(Box::default()),
+            params: EffectParams::Modulator(Box::default()),
             delay: None,
         };
-        assert_eq!(dual.audio_inputs(), 2, "Ring Mod has Main + Mod");
+        assert_eq!(dual.audio_inputs(), 2, "the Modulator has Main + Mod");
         assert_eq!(
             effect_node(EffectParams::Delay(DelayParams::default())).audio_inputs(),
             1,
@@ -8663,9 +8678,41 @@ mod tests {
         assert!(bad.validate(2, 0).is_err());
 
         let text = ron::to_string(&dual).expect("serialize");
-        assert!(text.contains("ring_mod"), "tag missing: {text}");
+        assert!(text.contains("modulator"), "tag missing: {text}");
         let back: NodeDoc = ron::from_str(&text).expect("deserialize");
         assert_eq!(dual, back);
+    }
+
+    /// F-052: pre-modulator projects store `kind: "ring_mod"` with no
+    /// `depth` key; the serde alias must load them and the default depth of
+    /// `1.0` must reproduce the old ring-mod behaviour bit for bit.
+    #[test]
+    fn legacy_ring_mod_project_loads_as_modulator() {
+        let text = r#"(node_id: 4, track: 0, voice: Builtin,
+            params: (kind: "ring_mod", (mix: 0.75)), delay: None)"#;
+        let node: NodeDoc = ron::from_str(text).expect("legacy payload loads");
+        let NodeDoc::Effect { params, .. } = &node else {
+            panic!("expected an effect node");
+        };
+        assert_eq!(params.kind(), super::BuiltinEffectKind::Modulator);
+        assert_eq!(params.slot_value(0), 0.75, "mix survives the alias");
+        assert_eq!(params.slot_value(1), 1.0, "default depth is ring mod");
+
+        // The new tag round-trips too.
+        let fresh = NodeDoc::Effect {
+            node_id: 4,
+            track: 0,
+            voice: VoiceSpec::Builtin,
+            params: EffectParams::Modulator(Box::default()),
+            delay: None,
+        };
+        let serialized = ron::to_string(&fresh).expect("serialize");
+        assert!(
+            serialized.contains("modulator"),
+            "tag missing: {serialized}"
+        );
+        let back: NodeDoc = ron::from_str(&serialized).expect("deserialize");
+        assert_eq!(fresh, back);
     }
 
     /// Z1 merge: the compressor is a dual-input kind. Both ports validate, the

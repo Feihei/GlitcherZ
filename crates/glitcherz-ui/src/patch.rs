@@ -6004,7 +6004,7 @@ mod tests {
             node_id: 2,
             track: 0,
             voice: VoiceSpec::Builtin,
-            params: glitcherz_model::EffectParams::RingMod(Box::default()),
+            params: glitcherz_model::EffectParams::Modulator(Box::default()),
             delay: None,
         };
         assert!(dual.audio_inputs() == 2, "the fixture must be dual-input");

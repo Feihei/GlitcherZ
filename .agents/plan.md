@@ -34,6 +34,7 @@
   - **用户表导入**（**F-043，2026-11-11 已立项**，见 `spec/wavetable-import.md`）：单周期 WAV → 内置 bank 的第 5 帧；不做 `.wt` / 命名库 / 缓存淘汰。风险在文件与 UI，不在 DSP。
   - **安全边界**（**F-042，2026-11-11 已立项**，见 `spec/project-trust.md`）：现在只管客户端给的路径，工程内部引用的媒体 / SF2 / 插件路径照单全收（等同于在窗口里打开一个不信任的工程）；按「工程信任模型」审计 + 默认仅内部 + CLI `--trust-project`。
 - [x] **macOS 平台修缮（F-050，2026-11-25 交付）**：`Ctrl` 命令键在 macOS 上换成 `Cmd`（含"按 `Cmd+字母` 会误弹音"的全局守卫）、触控板无中键与捏合失效、CLAP/VST3 默认目录只有 Windows、界面提示与 `docs` 口径——见下方小节与 `spec/platform-keys.md`。
+- [x] **Modulator（F-052，2026-11-29 交付）**：Z0 Ring Mod 升级为 Ring/AM 合一的 `Modulator`（`depth` 连续覆盖两端），serde alias `ring_mod` 保旧工程；**不做**五合一综合 modulator 节点（ring/AM 与 FM/phase/vocoder 状态与参数集异构；FM/phase 若做须另立项）——见 `spec/modulator.md`。
 
 ## 吸附档位与磁性边界（F-045，2026-11-17 立项）
 

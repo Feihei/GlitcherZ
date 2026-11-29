@@ -267,7 +267,7 @@ curve 片段不另开画布：它在卷帘下方占一条 lane，与上方的音
 | :--- | :--- |
 | `Search Nodes…` | 打开节点浏览器，可搜名字或模块路径 |
 | `Instrument…` | 乐器：`Synth`（内置）、`SoundFont`、`Sample`、`Drum Kit`、`Mallet`（模态敲击）、`Pluck`（拨弦）、`Organ`（拉杆风琴）、`Wavetable`（波表），以及 CLAP / VST3 乐器插件 |
-| `Effect…` | 效果：`Delay`、`EQ`、`Compressor`、`Reverb`、`Chorus`、`Flanger`、`Bitcrusher`、`Phaser`、`Saturation`、`Limiter`、`Ring Mod`、`Vocoder`，以及 CLAP / VST3 效果插件 |
+| `Effect…` | 效果：`Delay`、`EQ`、`Compressor`、`Reverb`、`Chorus`、`Flanger`、`Bitcrusher`、`Phaser`、`Saturation`、`Limiter`、`Modulator`、`Vocoder`，以及 CLAP / VST3 效果插件 |
 | `MIDI FX…` | `Arpeggiator`、`Portamento`、`MIDI Envelope`、`LFO`、`Curve Map` |
 | `Mixer` | 多通道求和节点（1–32 通道，可加 / 减通道） |
 | `Keyboard In (computer)` | 电脑键盘输入节点，一个源只允许一个节点；节点上的音条可直接点击试听（`G(octave)..G(octave+2)`，默认 `G3..G5`），`Oct -/Oct +` 改音区、`Tr -/Tr +` 移调，两者都存盘并影响该节点发出的音符；音区同时决定电脑键盘从哪个音开始（窗口的 C），电脑键盘按下时音条上对应的键会亮 |
@@ -303,12 +303,12 @@ curve 片段不另开画布：它在卷帘下方占一条 lane，与上方的音
 
 ### 双输入效果器（Main / Mod）
 
-`Ring Mod`、`Compressor` 和 `Vocoder` 有两个音频输入口。节点左侧会画两个插口并标
+`Modulator`、`Compressor` 和 `Vocoder` 有两个音频输入口。节点左侧会画两个插口并标
 `Main`（上）和 `Mod`（下）：
 
 | 效果器 | `Main` 接什么 | `Mod` 接什么 |
 | :--- | :--- | :--- |
-| `Ring Mod` | 主信号（载波 / 被处理的声音） | 调制信号，逐样本与 `Main` 相乘；`mix` 控制干湿比，`mix = 0` 时逐样本直通 |
+| `Modulator` | 主信号（载波 / 被处理的声音） | 调制信号，逐样本调制；`depth = 1` 是环形调制（两路相乘），调低后向 AM 过渡（载波按 `1 − depth` 泄漏），`depth = 0` 时湿路径直通；`mix` 控制干湿比，`mix = 0` 时逐样本直通 |
 | `Compressor` | 要被压缩的声部（例如 bass） | **键控源**（例如 kick，需打开 `sidechain`）。压缩量由 `Mod` 的电平决定，与 `Main` 自己的电平无关 |
 | `Vocoder` | **载波**：合成器、噪音、任何有谐波的声音 | **调制源**：人声 / 节奏，它的频谱包络被套到载波上 |
 
@@ -323,7 +323,8 @@ curve 片段不另开画布：它在卷帘下方占一条 lane，与上方的音
 **Mod 源不要再接 `Master`。** 悬空节点照常运行，但输出没人消费就等于静音，
 所以调制源 / 键控源只需要拉一根线到 `Mod` 口；如果顺手也接到 `Master` 或 `Mixer`，
 那份原始信号会原样漏进主输出（键控源是 kick 时，你会额外听到一轨 kick）。
-同理，`Mod` 口没接线时调制信号视为全零：`mix > 0` 的 `Ring Mod` 输出静音，
+同理，`Mod` 口没接线时调制信号视为全零：`depth = 1` 的 `Modulator` 输出静音
+（`depth` 调低后变为衰减直通），
 开了 `sidechain` 的 `Compressor` 不压缩——两者都是预期行为，不是断线。
 
 每个口最多接一根线；往已占用的口再拉一根会替换旧线。删除双口节点时它

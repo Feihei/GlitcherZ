@@ -1235,7 +1235,7 @@ mod tests {
             node_id: dual_id,
             track: 0,
             voice: VoiceSpec::Builtin,
-            params: EffectParams::RingMod(Box::default()),
+            params: EffectParams::Modulator(Box::default()),
             delay: None,
         });
         let voice = project.graph.instrument_of_track(0).unwrap().node_id();

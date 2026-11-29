@@ -87,6 +87,9 @@
 | 参数平滑 | parameter smoothing | 一阶低通平滑器 `Smoothed`；"平滑"专指此机制，不泛化为 interpolation |
 | 立体声联动 | stereo link | 动态类效果的检测器联动开关；不写 stereo chain / stereo couple |
 | 干湿比 | mix | 参数名统一 `mix`（不用 wet/dry 作参数名） |
+| 调制器 | modulator | `BuiltinEffectKind::Modulator`（F-052）；ring/AM 用 `depth` 连续覆盖（1 = ring、0 = 湿路径直通），不做模式开关 |
+| 环形调制 | ring modulation | 两路逐样本相乘；Modulator `depth = 1` 的端点行为，不单独设 kind |
+| 幅度调制 | AM (amplitude modulation) | 载波 × `(1 + depth·(mod − 1))`；Modulator `depth < 1` 的过渡区，载波按 `1 − depth` 泄漏 |
 | 反馈 | feedback | 延迟/镶边的回授量，参数名 `feedback`；P6 的反馈**节点**写作大写 `Feedback` |
 
 ## 时间轴与音序

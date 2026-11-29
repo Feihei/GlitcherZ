@@ -3194,8 +3194,8 @@ mod tests {
     use crate::realtime::gain::GainProcessor;
     use crate::realtime::map::MapSpec;
     use crate::realtime::mixer::MixerProcessor;
+    use crate::realtime::modulator::ModulatorProcessor;
     use crate::realtime::processor::Processor;
-    use crate::realtime::ring_mod::RingModProcessor;
     use crate::realtime::sequencer::{RtCtrl, RtCtrlKind};
     use crate::realtime::voice::{RecycledNode, recycle_channel};
     use std::sync::Arc;
@@ -3800,7 +3800,7 @@ mod tests {
         main: Box<dyn Processor>,
         modulator: Box<dyn Processor>,
     ) -> (GraphCompiler, RtGraph, u16) {
-        dual_rig_with(main, modulator, Box::new(RingModProcessor::new(SR)))
+        dual_rig_with(main, modulator, Box::new(ModulatorProcessor::new(SR)))
     }
 
     /// Same rig with an arbitrary two-input effect at node 4.
@@ -3948,7 +3948,7 @@ mod tests {
             apply(
                 &mut graph,
                 compiler
-                    .add_node(id, NodeKind::Dual, Box::new(RingModProcessor::new(SR)))
+                    .add_node(id, NodeKind::Dual, Box::new(ModulatorProcessor::new(SR)))
                     .expect("add dual effect"),
             );
         }
@@ -4066,7 +4066,7 @@ mod tests {
                 .expect("add source");
         }
         compiler
-            .add_node(5, NodeKind::Dual, Box::new(RingModProcessor::new(SR)))
+            .add_node(5, NodeKind::Dual, Box::new(ModulatorProcessor::new(SR)))
             .expect("add dual effect");
         let dual = compiler.node_slot(5).expect("dual slot");
 
