@@ -9,7 +9,7 @@ use crate::realtime::buffer::AudioBuffer;
 use crate::realtime::commands::{NoteEvent, ParamId};
 use crate::realtime::context::ProcessContext;
 use crate::realtime::envelope::AdsrProcessor;
-use crate::realtime::osc::OscProcessor;
+use crate::realtime::osc::{NOISE_SEED, OscProcessor};
 use crate::realtime::processor::Processor;
 use crate::realtime::svf::SvfProcessor;
 
@@ -53,8 +53,10 @@ struct Voice {
 }
 
 impl Voice {
-    fn new(sample_rate: f32) -> Self {
-        let mut osc = OscProcessor::new(sample_rate);
+    fn new(sample_rate: f32, noise_seed: u32) -> Self {
+        // Distinct per-voice noise seeds: identical seeds would make chord
+        // voices stream the very same white noise and sum coherently (+6 dB).
+        let mut osc = OscProcessor::with_noise_seed(sample_rate, noise_seed);
         // The oscillator is unity: the envelope alone shapes the amplitude
         // (velocity → peak → sustain), exactly as in the single-voice days.
         osc.set_param(ParamId::OscGain, 1.0);
@@ -113,7 +115,9 @@ impl SynthProcessor {
     /// (construction-time tolerance, not on the real-time path).
     pub fn new(sample_rate: f32) -> Self {
         Self {
-            voices: std::array::from_fn(|_| Voice::new(sample_rate)),
+            voices: std::array::from_fn(|i| {
+                Voice::new(sample_rate, NOISE_SEED.wrapping_add(i as u32))
+            }),
             scratch: AudioBuffer::new(1, SCRATCH_FRAMES),
             stamps: 0,
         }

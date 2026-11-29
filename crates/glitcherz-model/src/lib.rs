@@ -154,7 +154,7 @@ fn default_keyboard_octave() -> i8 {
 /// Built-in oscillator waveform (spec `.agents/spec/instrument.md` D1).
 ///
 /// The engine keeps its own index form (`ParamId::OscWaveform` takes a rounded
-/// `0..3`), exactly like the LFO's `LfoWaveform` and the effects'
+/// `0..4`), exactly like the LFO's `LfoWaveform` and the effects'
 /// `Unit::Enum` parameters; this enum is the document-side vocabulary and the
 /// UI's label source.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
@@ -168,11 +168,19 @@ pub enum SynthWaveform {
     Saw,
     /// Half-period `+1` / `-1`.
     Square,
+    /// Uniform white noise (seeded XorShift32, −1..1).
+    Noise,
 }
 
 impl SynthWaveform {
     /// All waveforms, in engine index order (`ParamId::OscWaveform`).
-    pub const ALL: [Self; 4] = [Self::Sine, Self::Triangle, Self::Saw, Self::Square];
+    pub const ALL: [Self; 5] = [
+        Self::Sine,
+        Self::Triangle,
+        Self::Saw,
+        Self::Square,
+        Self::Noise,
+    ];
 
     /// Short English label (UI combo).
     pub fn label(self) -> &'static str {
@@ -181,16 +189,18 @@ impl SynthWaveform {
             Self::Triangle => "Triangle",
             Self::Saw => "Saw",
             Self::Square => "Square",
+            Self::Noise => "Noise",
         }
     }
 
-    /// Engine parameter index (0..=3).
+    /// Engine parameter index (0..=4).
     pub fn index(self) -> u8 {
         match self {
             Self::Sine => 0,
             Self::Triangle => 1,
             Self::Saw => 2,
             Self::Square => 3,
+            Self::Noise => 4,
         }
     }
 

@@ -21,7 +21,7 @@ pub enum ParamId {
     /// Oscillator output gain (linear).
     OscGain,
     /// Oscillator waveform index (0 = Sine, 1 = Triangle, 2 = Saw,
-    /// 3 = Square; spec `instrument.md` D1).
+    /// 3 = Square, 4 = Noise; spec `instrument.md` D1/D15).
     ///
     /// Discrete: switches take effect at the block boundary. The historical
     /// `Sine*` names are gone with the single-waveform oscillator.

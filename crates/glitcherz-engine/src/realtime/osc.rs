@@ -1,9 +1,10 @@
-//! Band-limited oscillator (sine / triangle / saw / square).
+//! Oscillator (sine / triangle / saw / square / white noise).
 //!
 //! The oscillator is the demo instrument's source from roadmap step 1,
 //! generalized in spec `instrument.md`: the phase accumulator stays the same,
 //! the waveform is selected by index and saw / square are corrected with
-//! PolyBLEP so high notes do not alias.
+//! PolyBLEP so high notes do not alias. White noise (index 4) has no phase
+//! shape: it streams from a seeded XorShift32 so it stays reproducible.
 
 use std::f32::consts::TAU;
 
@@ -23,26 +24,30 @@ const PITCH_SMOOTHING_MS: f32 = 5.0;
 const PITCH_OFFSET_LIMIT: f32 = 24.0;
 
 /// Number of waveforms the oscillator understands (`ParamId::OscWaveform`).
-pub const OSC_WAVEFORM_COUNT: u8 = 4;
+pub const OSC_WAVEFORM_COUNT: u8 = 5;
+
+/// Default XorShift32 seed for the white-noise waveform. Nonzero (XorShift32
+/// gets stuck on zero); the synthesizer derives per-voice seeds from this.
+pub(crate) const NOISE_SEED: u32 = 0x9E37_79B9;
 
 /// Crossfade length when the waveform is switched while sounding, in
 /// seconds (spec `instrument.md` §6: the phase is continuous but the
 /// instantaneous value jumps, and the jump is a click).
 const WAVEFORM_FADE_SECONDS: f32 = 0.005;
 
-/// Sine / triangle / saw / square oscillator.
+/// Sine / triangle / saw / square / white-noise oscillator.
 ///
 /// Phase is accumulated normalized in 0..1 and wrapped after each sample,
 /// avoiding floating-point precision loss with large values; phase is
 /// continuous across blocks and across waveform changes (see unit tests).
 /// The waveform index follows the document's `SynthWaveform` order:
-/// 0 = sine, 1 = triangle, 2 = saw, 3 = square.
+/// 0 = sine, 1 = triangle, 2 = saw, 3 = square, 4 = white noise.
 pub struct OscProcessor {
     sample_rate: f32,
     phase: f32,
     frequency_hz: f32,
     gain: f32,
-    /// 0 = sine, 1 = triangle, 2 = saw, 3 = square.
+    /// 0 = sine, 1 = triangle, 2 = saw, 3 = square, 4 = white noise.
     waveform: u8,
     /// The waveform being faded out after a switch, and how far the fade has
     /// got (`fade_pos >= fade_len` = idle). Both waveforms are evaluated at
@@ -61,6 +66,10 @@ pub struct OscProcessor {
     pitch_target: f32,
     /// Per-sample one-pole coefficient.
     pitch_coeff: f32,
+    /// XorShift32 state for the white-noise waveform (index 4). Seeded at
+    /// construction so the stream is reproducible in tests; the synthesizer
+    /// gives each voice a distinct seed. Advanced only when noise is sampled.
+    noise_state: u32,
 }
 
 /// PolyBLEP residual for one discontinuity at phase `0` (or `1`).
@@ -84,12 +93,26 @@ fn poly_blep(t: f32, dt: f32) -> f32 {
     }
 }
 
+/// One uniform white-noise sample in −1..1 from a XorShift32 state. Stateful
+/// by nature (noise is not a function of phase), but seeded at construction
+/// so the stream is reproducible in tests (same convention as the MIDI ops'
+/// seeded XorShift). The 24-bit map keeps f32's mantissa honest.
+fn noise_sample(state: &mut u32) -> f32 {
+    let mut x = *state;
+    x ^= x << 13;
+    x ^= x >> 17;
+    x ^= x << 5;
+    *state = x;
+    (x >> 8) as f32 * (2.0 / 16_777_216.0) - 1.0
+}
+
 /// Waveform sample at `phase` in 0..1 (without gain).
 ///
 /// Triangle / saw / square follow the LFO's phase convention
 /// (spec `lfo.md` §4): triangle starts at `-1`, saw is the rising ramp
-/// `2φ - 1`, square is `+1` for the first half cycle.
-fn wave_sample(waveform: u8, phase: f32, dt: f32) -> f32 {
+/// `2φ - 1`, square is `+1` for the first half cycle. White noise (index 4)
+/// ignores `phase` and advances `noise_state` instead.
+fn wave_sample(waveform: u8, phase: f32, dt: f32, noise_state: &mut u32) -> f32 {
     match waveform {
         1 => 1.0 - 4.0 * (phase - 0.5).abs(),
         2 => {
@@ -106,14 +129,23 @@ fn wave_sample(waveform: u8, phase: f32, dt: f32) -> f32 {
             square -= poly_blep(half, dt);
             square
         }
+        4 => noise_sample(noise_state),
         _ => (TAU * phase).sin(),
     }
 }
 
 impl OscProcessor {
     /// Falls back to 48 kHz when `sample_rate <= 0` (construction-time
-    /// tolerance, not on the real-time path).
+    /// tolerance, not on the real-time path). Noise uses the shared default
+    /// seed; see [`Self::with_noise_seed`].
     pub fn new(sample_rate: f32) -> Self {
+        Self::with_noise_seed(sample_rate, NOISE_SEED)
+    }
+
+    /// Like [`Self::new`] but with a custom white-noise seed. The synthesizer
+    /// uses this to decorrelate its voices; a zero seed is promoted to the
+    /// default (XorShift32 gets stuck on zero).
+    pub fn with_noise_seed(sample_rate: f32, seed: u32) -> Self {
         debug_assert!(sample_rate > 0.0, "sample_rate must be positive");
         let sample_rate = if sample_rate > 0.0 {
             sample_rate
@@ -135,6 +167,7 @@ impl OscProcessor {
             pitch_ratio: 1.0,
             pitch_target: 1.0,
             pitch_coeff: coeff_for(PITCH_SMOOTHING_MS, sample_rate),
+            noise_state: if seed == 0 { NOISE_SEED } else { seed },
         }
     }
 
@@ -148,12 +181,12 @@ impl OscProcessor {
         self.gain
     }
 
-    /// Current waveform index (0..3). RT-safe.
+    /// Current waveform index (0..4). RT-safe.
     pub fn waveform(&self) -> u8 {
         self.waveform
     }
 
-    /// Sets the waveform index (clamped to `0..3`; non-finite values are
+    /// Sets the waveform index (clamped to `0..4`; non-finite values are
     /// ignored). A change made while the oscillator is sounding arms a
     /// [`WAVEFORM_FADE_SECONDS`] crossfade instead of a step. RT-safe.
     fn set_waveform(&mut self, waveform: f32) {
@@ -238,20 +271,22 @@ impl Processor for OscProcessor {
         let coeff = self.pitch_coeff;
         let mut ratio = self.pitch_ratio;
         let mut phase = self.phase;
+        let mut noise_state = self.noise_state;
 
         // Generate into channel 0 first, then copy to the remaining channels,
         // avoiding recomputing the waveform per channel.
         if let Some(ch0) = buffer.channel_mut(0) {
             for slot in ch0.iter_mut() {
                 let inc = (base_inc * ratio).clamp(0.0, 0.5);
-                let mut sample = wave_sample(waveform, phase, inc);
+                let mut sample = wave_sample(waveform, phase, inc, &mut noise_state);
                 if fade_pos < fade_len {
                     // Linear crossfade at the **shared** phase: the two
                     // waveforms are read at the same `phase`, so the sum stays
                     // amplitude-consistent and no second accumulator exists to
-                    // drift out of tune.
+                    // drift out of tune. Noise has no phase; both sides just
+                    // keep pulling from the same stream, which stays bounded.
                     let w = (fade_pos / fade_len).clamp(0.0, 1.0);
-                    let old = wave_sample(prev_waveform, phase, inc);
+                    let old = wave_sample(prev_waveform, phase, inc, &mut noise_state);
                     sample = old + (sample - old) * w;
                     fade_pos += 1.0;
                 }
@@ -287,6 +322,7 @@ impl Processor for OscProcessor {
             }
         }
         self.phase = phase;
+        self.noise_state = noise_state;
     }
 
     fn set_param(&mut self, id: ParamId, value: f32) -> bool {
@@ -381,11 +417,12 @@ mod tests {
         );
     }
 
-    /// Every waveform must run at the requested pitch: one rising edge per
-    /// period, whatever the shape.
+    /// Every periodic waveform must run at the requested pitch: one rising
+    /// edge per period, whatever the shape. Noise (index 4) has no period, so
+    /// it does not apply.
     #[test]
     fn all_waveforms_match_the_note_frequency() {
-        for index in 0..OSC_WAVEFORM_COUNT {
+        for index in 0..4 {
             let mut osc = oscillator(index);
             let crossings = count_positive_crossings(&render(&mut osc, 344));
             assert!(
@@ -413,7 +450,9 @@ mod tests {
         // Sine, triangle, saw and square all reach the same fundamental, so
         // the check is on their shape: compare the first 64 samples pairwise.
         // (RMS would not work — a triangle and a saw both measure 1/√3.)
-        let values: Vec<Vec<f32>> = (0..OSC_WAVEFORM_COUNT)
+        // Noise is excluded: a random stream is trivially unlike any shape
+        // and is covered by the dedicated noise test below.
+        let values: Vec<Vec<f32>> = (0..4)
             .map(|index| render(&mut oscillator(index), 1))
             .collect();
         for (i, a) in values.iter().enumerate() {
@@ -430,6 +469,38 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// White noise is not a phase shape: the stream comes from a seeded
+    /// XorShift32, so a fresh oscillator reproduces it bit-exactly (same
+    /// convention as the MIDI ops' seeded randomness), different seeds
+    /// decorrelate the synth's voices, and the output stays finite within
+    /// ±gain.
+    #[test]
+    fn noise_is_reproducible_finite_and_seed_dependent() {
+        let mut a = OscProcessor::new(SR);
+        let mut b = OscProcessor::new(SR);
+        let mut c = OscProcessor::with_noise_seed(SR, 0x1234_5678);
+        for osc in [&mut a, &mut b, &mut c] {
+            osc.set_param(ParamId::OscWaveform, 4.0);
+        }
+        let out_a = render(&mut a, 4);
+        let out_b = render(&mut b, 4);
+        let out_c = render(&mut c, 4);
+        assert_eq!(
+            out_a, out_b,
+            "the default seed makes the stream reproducible"
+        );
+        assert_ne!(out_a, out_c, "different seeds decorrelate the voices");
+        assert!(out_a.iter().all(|s| s.is_finite()));
+        assert!(
+            out_a.iter().any(|s| s.abs() > 0.05),
+            "noise must not be silent"
+        );
+        assert!(
+            out_a.iter().all(|s| s.abs() <= 0.25 + 1e-4),
+            "uniform noise stays within ±gain"
+        );
     }
 
     /// The reason PolyBLEP exists: a naive square at a high note folds its
