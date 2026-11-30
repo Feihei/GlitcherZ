@@ -12,7 +12,7 @@ F-053 给 Modulator 加了离散 `mode` 槽（枚举三档）并标记 `inline_r
 | ID | 决策 |
 | :--- | :--- |
 | F54-D1 | **EffectSlot 的 Enum 槽 → 横向按钮排**：`descriptor.spec(slot).choices` 的每一项一个按钮，横向均分 `hit` 区域（gap 3px·z），当前值按钮高亮（fill 灰 120 + 亮描边，风格跟随 `channel_toggle`），点击发既有 `PatchAction::SetInlineParam`——undo 与 Inspector 同步自动一致，无新动作类型。 |
-| F54-D2 | **Bool 槽 → 紧凑 checkbox**（勘误：原定 Off/On 两按钮，用户反馈太宽——二选一不值得占满行；渲染为 10px·z 方框 + 手绘勾线 + On/Off 状态文字，整行可点）。选择数据源抽为纯函数 `effect_slot_button_choices(params, slot)`：Enum → `(choices, false)`、Bool → `(空, true)`、其余 → `None`（保持滑条），便于单测与渲染解耦。 |
+| F54-D2 | **Bool 槽 → 紧凑 checkbox**（勘误：原定 Off/On 两按钮，用户反馈太宽——二选一不值得占满行；渲染为 10px·z 方框 + 手绘勾线，整行可点，当前状态经 hover text 展示——再勘误：状态文字也去掉，只留方框）。方框定位在**行右端** `hit.right() − side`：长 label（"stereo_link" ≈52px）会溢出 34px 的 label 预留列，贴 `rail.left()` 画会与文字重叠。选择数据源抽为纯函数 `effect_slot_button_choices(params, slot)`：Enum → `(choices, false)`、Bool → `(空, true)`、其余 → `None`（保持滑条），便于单测与渲染解耦。 |
 | F54-D3 | **Compressor 的 `stereo_link`（slot 7）与 `sidechain`（slot 8）补 `inline_row()`**：节点上直接出现 checkbox 开关，inline 行数 3 → 5（盒高由 `inline_row_count` 自动适应）。mode 无需 engine 改动（F-053 已带 flag）。 |
 | F54-D4 | 按钮**不做**文字缩放：9px 字体下最长的 "Ring/AM"（≈33px）在 31px 按钮内略紧但可读，hover text 兜底全名。宽度不足时按钮宽下限 10px·z。 |
 

@@ -200,7 +200,7 @@ spec `.agents/spec/modulator-fm-pm.md`。F-052 排除的 FM / PM 经用户确认
 
 spec `.agents/spec/inline-option-buttons.md`。用户反馈：Modulator 的 `mode` 与 Compressor 的 `stereo_link` / `sidechain` 应直接显示在 patch 视图的节点上。两个缺口：inline 行渲染把**所有** EffectSlot 一律画成数字滑条（mode 显示 0/1/2 无从分辨），且 compressor 的两个开关根本没有 `inline_row()` flag（节点上完全看不到）。
 
-- **渲染分支**（`patch.rs`）：EffectSlot 的 `Unit::Enum` 槽画横向按钮排（descriptor `choices` 每项一个按钮，当前值高亮，风格跟随 `channel_toggle`），`Unit::Bool` 槽画紧凑 checkbox（勘误：首版 Off/On 两按钮被用户否决——二选一占满行太宽；现渲染 10px 方框 + 手绘勾线 + On/Off 状态文字，整行可点，勾线用线段拼出因默认字体无 check 字形）；呈现决策抽为纯函数 `effect_slot_button_choices(params, slot)`（Enum → `(choices, false)` / Bool → `(空, true)` / 其余 → None 保持滑条）。点击发既有 `PatchAction::SetInlineParam`——undo 与 Inspector 同步自动一致，无新动作类型。
+- **渲染分支**（`patch.rs`）：EffectSlot 的 `Unit::Enum` 槽画横向按钮排（descriptor `choices` 每项一个按钮，当前值高亮，风格跟随 `channel_toggle`），`Unit::Bool` 槽画紧凑 checkbox（勘误链：首版 Off/On 两按钮太宽 → 收紧为方框 + 勾线 + On/Off 文字 → 文字也去掉，只留方框；勾线用线段拼出因默认字体无 check 字形）。方框停在**行右端** `hit.right() − side`——长 label（"stereo_link" ≈52px）溢出 34px 的 label 预留列，贴 `rail.left()` 画会与文字重叠（用户报告的重叠就是它）。整行可点，当前状态经 hover text 展示；呈现决策抽为纯函数 `effect_slot_button_choices(params, slot)`（Enum → `(choices, false)` / Bool → `(空, true)` / 其余 → None 保持滑条）。点击发既有 `PatchAction::SetInlineParam`——undo 与 Inspector 同步自动一致，无新动作类型。
 - **compressor 开关上节点**：`stereo_link` / `sidechain` 补 `.inline_row()`（const fn 链式调用合法），inline 行数 3 → 5（`descriptor_is_well_formed` 计数断言同步）。盒高由 `inline_row_count` 自动适应。
 - **宽度现实**：`hit` 区域 ≈100px @zoom 1，三按钮各 ≈31px，最长的 "Ring/AM"（9px 字体 ≈33px）略紧但可读，hover text 兜底全名；按钮宽下限 10px·z。不做文字缩放（D4）。
 - **验收**：`effect_slot_buttons_cover_enum_and_bool_slots`（enum/bool/slider 三类覆盖）+ inline 计数断言 + `fmt` / `clippy -D warnings` / `test --workspace` 全绿；Inspector ComboBox / CLI / MCP 不受影响。

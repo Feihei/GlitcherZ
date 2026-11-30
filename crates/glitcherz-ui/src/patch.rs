@@ -4927,8 +4927,11 @@ pub fn show(ui: &mut egui::Ui, state: &mut PatchState, deps: PatchDeps<'_>) -> V
                 let checked = value >= 0.5;
                 let mid_y = strip.center().y;
                 let side = 10.0 * state.zoom;
+                // Parked at the row's right edge: long labels ("stereo_link")
+                // overrun the 34 px label column and would collide with a
+                // box at `rail.left()`.
                 let box_rect = Rect::from_min_size(
-                    Pos2::new(rail.left(), mid_y - side * 0.5),
+                    Pos2::new(hit.right() - side, mid_y - side * 0.5),
                     Vec2::splat(side),
                 );
                 painter.rect_stroke(
@@ -4973,13 +4976,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut PatchState, deps: PatchDeps<'_>) -> V
                         Stroke::new(1.5 * state.zoom, tick_color),
                     );
                 }
-                painter.text(
-                    Pos2::new(box_rect.right() + 4.0 * state.zoom, mid_y),
-                    egui::Align2::LEFT_CENTER,
-                    if checked { "On" } else { "Off" },
-                    FontId::proportional(9.0 * state.zoom),
-                    Color32::from_gray(if checked { 200 } else { 150 }),
-                );
+
                 let resp = ui.allocate_rect(hit, Sense::click());
                 if resp.clicked() {
                     actions.push(PatchAction::SetInlineParam {
