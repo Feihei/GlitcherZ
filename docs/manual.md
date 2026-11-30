@@ -329,7 +329,7 @@ FM / PM 的湿路径有约 2 ms 的固有延迟（调制延迟线的基准读点
 （`Ring/AM` / `FM` / `PM`），点按钮即切换。
 
 `Compressor` 的 `sidechain` 开关默认**关闭**。节点上有 `stereo_link` 与
-`sidechain` 两个 On/Off 按钮（Inspector 里同样可调）：
+`sidechain` 两个 checkbox 开关（Inspector 里同样可调）：
 
 - **关闭**：用 `Main` 自己检测，`Mod` 口的线被完全忽略，行为就是普通压缩器。
   接好键控源之后再把开关打开。

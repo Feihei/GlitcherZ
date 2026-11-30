@@ -293,22 +293,26 @@ fn inline_params_of(node: &NodeDoc) -> Vec<InlineParamSpec> {
     }
 }
 
-/// Choice list of an effect slot that renders as option buttons (F-054):
-/// enum slots expose their descriptor choices, bool switches expose Off/On.
-/// `None` = the row keeps the slider rail as before.
-fn effect_slot_button_choices(params: &EffectParams, slot: u8) -> Option<Vec<(u8, String)>> {
+/// Inline presentation of an effect slot (F-054): enum slots render as a
+/// horizontal button strip built from their descriptor choices, bool slots
+/// render as a compact checkbox (two full buttons waste the row on a
+/// yes/no choice). `None` = the row keeps the slider rail as before.
+/// Returns `(choices, is_checkbox)`.
+fn effect_slot_button_choices(
+    params: &EffectParams,
+    slot: u8,
+) -> Option<(Vec<(u8, String)>, bool)> {
     let spec = crate::effect::descriptor(params).spec(slot)?;
     match spec.unit {
-        glitcherz_engine::realtime::Unit::Enum => Some(
+        glitcherz_engine::realtime::Unit::Enum => Some((
             spec.choices
                 .iter()
                 .enumerate()
                 .map(|(index, caption)| (index as u8, caption.to_string()))
                 .collect(),
-        ),
-        glitcherz_engine::realtime::Unit::Bool => {
-            Some(vec![(0, "Off".to_string()), (1, "On".to_string())])
-        }
+            false,
+        )),
+        glitcherz_engine::realtime::Unit::Bool => Some((Vec::new(), true)),
         _ => None,
     }
 }
@@ -546,6 +550,9 @@ struct InlineRow {
     /// Combo rows: `(value, caption)`; empty for sliders, and empty for a
     /// combo whose list is unavailable (no font loaded).
     choices: Vec<(u8, String)>,
+    /// F-054: bool effect slots render as a checkbox instead of buttons or
+    /// a slider (`choices` stays empty).
+    checkbox: bool,
 }
 
 /// Choice list of a SoundFont combo row (U13).
@@ -4726,6 +4733,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut PatchState, deps: PatchDeps<'_>) -> V
                     min: c.min,
                     max: c.max,
                     choices: Vec::new(),
+                    checkbox: false,
                 })
                 .collect(),
             _ => inline_params_of(node)
@@ -4739,13 +4747,17 @@ pub fn show(ui: &mut egui::Ui, state: &mut PatchState, deps: PatchDeps<'_>) -> V
                         min,
                         max,
                         choices: Vec::new(),
+                        checkbox: false,
                     };
-                    // F-054: enum / bool effect slots render as a horizontal
-                    // button strip on the node instead of a numeric slider.
+                    // F-054: enum slots render as a horizontal button strip,
+                    // bool slots as a compact checkbox — both directly on
+                    // the node instead of a numeric slider.
                     if let (InlineParam::EffectSlot(slot), NodeDoc::Effect { params, .. }) =
                         (spec.param, node)
+                        && let Some((choices, checkbox)) = effect_slot_button_choices(params, slot)
                     {
-                        row.choices = effect_slot_button_choices(params, slot).unwrap_or_default();
+                        row.choices = choices;
+                        row.checkbox = checkbox;
                     }
                     row
                 })
@@ -4812,6 +4824,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut PatchState, deps: PatchDeps<'_>) -> V
                 min,
                 max,
                 choices,
+                checkbox,
             } = row;
             painter.text(
                 label_pos,
@@ -4906,6 +4919,78 @@ pub fn show(ui: &mut egui::Ui, state: &mut PatchState, deps: PatchDeps<'_>) -> V
                 if enabled {
                     resp.on_hover_text(format!("{label}: {caption}"));
                 }
+                continue;
+            }
+            // ---- Checkbox row (F-054 feedback): bool effect slots as a ----
+            // ---- compact tick box, not two full-width buttons ----
+            if checkbox && matches!(param, InlineParamId::BuiltIn(InlineParam::EffectSlot(_))) {
+                let checked = value >= 0.5;
+                let mid_y = strip.center().y;
+                let side = 10.0 * state.zoom;
+                let box_rect = Rect::from_min_size(
+                    Pos2::new(rail.left(), mid_y - side * 0.5),
+                    Vec2::splat(side),
+                );
+                painter.rect_stroke(
+                    box_rect,
+                    2.0 * state.zoom,
+                    Stroke::new(
+                        1.0,
+                        if checked {
+                            Color32::from_gray(200)
+                        } else {
+                            Color32::from_gray(110)
+                        },
+                    ),
+                    egui::StrokeKind::Inside,
+                );
+                if checked {
+                    // A hand-drawn tick: the default font has no check glyph
+                    // (same reason the combo chevron is two strokes).
+                    let inset = 2.5 * state.zoom;
+                    let tick_color = Color32::from_gray(220);
+                    painter.line_segment(
+                        [
+                            Pos2::new(
+                                box_rect.left() + inset,
+                                box_rect.center().y + 1.5 * state.zoom,
+                            ),
+                            Pos2::new(
+                                box_rect.center().x,
+                                box_rect.bottom() - inset - 1.0 * state.zoom,
+                            ),
+                        ],
+                        Stroke::new(1.5 * state.zoom, tick_color),
+                    );
+                    painter.line_segment(
+                        [
+                            Pos2::new(
+                                box_rect.center().x,
+                                box_rect.bottom() - inset - 1.0 * state.zoom,
+                            ),
+                            Pos2::new(box_rect.right() - inset, box_rect.top() + inset),
+                        ],
+                        Stroke::new(1.5 * state.zoom, tick_color),
+                    );
+                }
+                painter.text(
+                    Pos2::new(box_rect.right() + 4.0 * state.zoom, mid_y),
+                    egui::Align2::LEFT_CENTER,
+                    if checked { "On" } else { "Off" },
+                    FontId::proportional(9.0 * state.zoom),
+                    Color32::from_gray(if checked { 200 } else { 150 }),
+                );
+                let resp = ui.allocate_rect(hit, Sense::click());
+                if resp.clicked() {
+                    actions.push(PatchAction::SetInlineParam {
+                        node: doc_id,
+                        param,
+                        value: if checked { 0.0 } else { 1.0 },
+                    });
+                }
+                let _ = resp
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .on_hover_text(format!("{label}: {}", if checked { "On" } else { "Off" }));
                 continue;
             }
             // ---- Option button row (F-054): enum / bool effect slots as a ----
@@ -7556,11 +7641,14 @@ mod tests {
 
     #[test]
     fn effect_slot_buttons_cover_enum_and_bool_slots() {
-        // F-054: the Modulator's mode slot is a three-choice enum and the
-        // compressor's switches are Off/On pairs; plain slider slots keep
-        // the rail.
+        // F-054: the Modulator's mode slot is a three-choice enum (buttons),
+        // the compressor's switches render as compact checkboxes (two full
+        // buttons waste the row on a yes/no choice), and plain slider slots
+        // keep the rail.
         let mode = EffectParams::Modulator(Box::default());
-        let choices = effect_slot_button_choices(&mode, 2).expect("mode is an enum slot");
+        let (choices, checkbox) =
+            effect_slot_button_choices(&mode, 2).expect("mode is an enum slot");
+        assert!(!checkbox);
         assert_eq!(
             choices,
             vec![
@@ -7571,9 +7659,10 @@ mod tests {
         );
         let compressor = EffectParams::Compressor(Box::default());
         for slot in [7u8, 8] {
-            let choices =
-                effect_slot_button_choices(&compressor, slot).expect("switch slots render buttons");
-            assert_eq!(choices, vec![(0, "Off".to_string()), (1, "On".to_string())]);
+            let (choices, checkbox) =
+                effect_slot_button_choices(&compressor, slot).expect("switch slots render boxes");
+            assert!(checkbox, "slot {slot} is a checkbox");
+            assert!(choices.is_empty());
         }
         let delay = EffectParams::Delay(glitcherz_model::DelayParams::default());
         assert!(
