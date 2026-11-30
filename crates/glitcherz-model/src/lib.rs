@@ -1075,19 +1075,25 @@ impl Default for LimiterParams {
     }
 }
 
-/// Ring/AM modulator parameters (F-052, spec `modulator.md`; upgraded from
-/// the Z0 ring mod).
+/// Ring/AM + FM/PM modulator parameters (F-052/F-053, spec `modulator.md` /
+/// `modulator-fm-pm.md`; upgraded from the Z0 ring mod).
 ///
-/// The `depth` field defaults to `1.0`, which makes an upgraded pre-F-052
-/// project (no `depth` key) behave exactly like the old ring modulator.
+/// The `depth` and `mode` fields default to ring-mod behaviour (`depth` 1.0,
+/// `mode` 0), which makes an upgraded pre-F-052 project (neither key present)
+/// behave exactly like the old ring modulator.
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ModulatorParams {
     /// Dry/wet mix (`0` = sample-exact passthrough, `1` = full modulation).
     #[serde(default = "default_mix_one")]
     pub mix: f32,
-    /// Modulation depth (`1` = ring mod, `0` = bypassed wet path).
+    /// Modulation depth (`1` = ring mod / full delay swing, `0` = bypassed
+    /// wet path).
     #[serde(default = "default_mix_one")]
     pub depth: f32,
+    /// Modulator mode: `0` = Ring/AM blend, `1` = FM, `2` = PM (engine
+    /// `MODE_CHOICES` index).
+    #[serde(default)]
+    pub mode: u8,
 }
 
 impl Default for ModulatorParams {
@@ -1095,6 +1101,7 @@ impl Default for ModulatorParams {
         Self {
             mix: default_mix_one(),
             depth: default_mix_one(),
+            mode: 0,
         }
     }
 }
@@ -3715,9 +3722,11 @@ pub fn effect_slot_axis(params: &EffectParams, slot: u8) -> MapSpec {
         (EffectParams::Limiter(_), 1) => M::log(5.0, 1_000.0),
         (EffectParams::Limiter(_), 2) => M::linear(0.0, 1.0),
         (EffectParams::Limiter(_), 3) => M::linear(-12.0, 12.0),
-        // F-052: mix (0..1) and depth (0..1) of the two-input modulator.
+        // F-052/F-053: mix (0..1), depth (0..1) and the discrete mode of the
+        // two-input modulator (0 Ring/AM, 1 FM, 2 PM).
         (EffectParams::Modulator(_), 0) => M::linear(0.0, 1.0),
         (EffectParams::Modulator(_), 1) => M::linear(0.0, 1.0),
+        (EffectParams::Modulator(_), 2) => M::linear(0.0, 2.0),
         // Z2: attack (ms), release (ms), Q, low band, high band, sibilance,
         // mix, output (dB).
         (EffectParams::Vocoder(_), 0) => M::log(0.5, 100.0),
@@ -3748,7 +3757,7 @@ impl EffectParams {
             Self::Bitcrusher(_) => 4,
             Self::Phaser(_) => 6,
             Self::Saturation(_) => 5,
-            Self::Modulator(_) => 2,
+            Self::Modulator(_) => 3,
             Self::Limiter(_) => 4,
             Self::Vocoder(_) => 8,
         }
@@ -3840,6 +3849,7 @@ impl EffectParams {
             Self::Modulator(p) => match slot {
                 0 => p.mix,
                 1 => p.depth,
+                2 => f32::from(p.mode),
                 _ => 0.0,
             },
             Self::Limiter(p) => match slot {
@@ -3950,6 +3960,7 @@ impl EffectParams {
             Self::Modulator(p) => match slot {
                 0 => p.mix = value,
                 1 => p.depth = value,
+                2 => p.mode = value.round().clamp(0.0, 2.0) as u8,
                 _ => {}
             },
             Self::Limiter(p) => match slot {
@@ -8683,13 +8694,13 @@ mod tests {
         assert_eq!(dual, back);
     }
 
-    /// F-052: pre-modulator projects store `kind: "ring_mod"` with no
-    /// `depth` key; the serde alias must load them and the default depth of
-    /// `1.0` must reproduce the old ring-mod behaviour bit for bit.
+    /// F-052/F-053: pre-modulator projects store `kind: "ring_mod"` with no
+    /// `depth`/`mode` keys; the serde alias must load them and the defaults
+    /// (`depth` 1.0, `mode` 0) must reproduce the old ring-mod behaviour.
     #[test]
     fn legacy_ring_mod_project_loads_as_modulator() {
-        let text = r#"(node_id: 4, track: 0, voice: Builtin,
-            params: (kind: "ring_mod", (mix: 0.75)), delay: None)"#;
+        let text = r#"(type:"effect", node_id:4, track:0, voice:(type:"builtin"),
+            params:(kind:"ring_mod", mix: 0.75))"#;
         let node: NodeDoc = ron::from_str(text).expect("legacy payload loads");
         let NodeDoc::Effect { params, .. } = &node else {
             panic!("expected an effect node");
@@ -8697,6 +8708,7 @@ mod tests {
         assert_eq!(params.kind(), super::BuiltinEffectKind::Modulator);
         assert_eq!(params.slot_value(0), 0.75, "mix survives the alias");
         assert_eq!(params.slot_value(1), 1.0, "default depth is ring mod");
+        assert_eq!(params.slot_value(2), 0.0, "default mode is Ring/AM");
 
         // The new tag round-trips too.
         let fresh = NodeDoc::Effect {

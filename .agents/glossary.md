@@ -90,6 +90,9 @@
 | 调制器 | modulator | `BuiltinEffectKind::Modulator`（F-052）；ring/AM 用 `depth` 连续覆盖（1 = ring、0 = 湿路径直通），不做模式开关 |
 | 环形调制 | ring modulation | 两路逐样本相乘；Modulator `depth = 1` 的端点行为，不单独设 kind |
 | 幅度调制 | AM (amplitude modulation) | 载波 × `(1 + depth·(mod − 1))`；Modulator `depth < 1` 的过渡区，载波按 `1 − depth` 泄漏 |
+| 调频 | FM (frequency modulation) | Modulator `mode = 1`（F-053）；调制器经泄漏积分器（τ 250 ms）驱动调制延迟线 |
+| 调相 | PM (phase modulation) | Modulator `mode = 2`（F-053）；调制器直接驱动调制延迟线 |
+| 调制延迟线 | modulated delay line | `ModDelayLine` 分数延迟读出；任意音频信号无相位概念，FM/PM 的物理实现（flanger 的 LFO 换成 Mod 口音频） |
 | 反馈 | feedback | 延迟/镶边的回授量，参数名 `feedback`；P6 的反馈**节点**写作大写 `Feedback` |
 
 ## 时间轴与音序

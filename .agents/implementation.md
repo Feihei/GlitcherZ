@@ -74,7 +74,8 @@
 | F-049 | Editor 单一画布：curve 焦点并入钢琴卷帘 + 曲线写时增长 | EDIT / UI | `editor-curve-focus.md` | ✅ |
 | F-050 | 平台键位与提示修缮（macOS `Cmd` 化 / 捏合 / 插件默认目录 / 文案） | UI / PLUG | `platform-keys.md` | ✅ |
 | F-051 | macOS `.app` 打包与未签名安装指引 | IO | `macos-app-bundle.md` | ✅ |
-| F-052 | Modulator（Ring/AM 合一，depth 连续覆盖） | MIX / ENGINE | `modulator.md` | |
+| F-052 | Modulator（Ring/AM 合一，depth 连续覆盖） | MIX / ENGINE | `modulator.md` | ✅ |
+| F-053 | Modulator FM/PM 模式（调制延迟线） | MIX / ENGINE | `modulator-fm-pm.md` | |
 
 > 无独立 spec 的历史条目（transport / 文件管理 U2 / U10 / U14 / I 系列 / B2 / W3a–c 等）保留字母别名，不做回溯编号；新特性一律先写 spec 再领号。
 
@@ -183,6 +184,16 @@ spec `.agents/spec/modulator.md`。结论先行：**不做** ring/amp/FM/phase/v
 - **缺 Mod 口语义修订（Z-D12）**：调制器全零 → `wet = main × (1 − depth)`。默认 `depth = 1` 输出静音（延续原语义）；`depth < 1` 时衰减直通——AM 的物理直觉。
 - **明确不做**：FM / phase 调制（需延迟线 / 相位状态，另立项且先想清「音频输入做相位调制」的语义）；vocoder 合并；内部调制振荡器。
 - **验收**：modulator 8 项单测（ring 数学 / AM 恒等 / 中点插值 / 缺 Mod 口 depth 两端 / 静音输入 / 满幅 / mix 直通）+ `rt_audit` 改名后零分配 + model RON 往返（tag `modulator`）与旧 tag `ring_mod` 无 depth 加载 → `depth = 1` 零回归锁；`check --workspace --all-targets` / `fmt` / `clippy -D warnings` / `test --workspace` 全绿。
+
+### F-053 · Modulator FM/PM 模式（2026-11-29）
+
+spec `.agents/spec/modulator-fm-pm.md`。F-052 排除的 FM / PM 经用户确认用例后并入 Modulator：`mode` 三档（`ParamSpec::enumeration`，`["Ring/AM", "FM", "PM"]`，默认 0）+ `depth` 跨模式复用（FM/PM 下为延迟摆幅比例，1 = 满摆幅 2 ms）。参数框架只占 3/12 槽、FM/PM 状态极小（4 ms 双声道延迟线 + 2 个标量积分器），当初否决五合一的理由（vocoder 状态陪跑、模式相关参数集装不下）都不适用。
+
+- **物理实现 = 调制延迟线**：任意音频信号没有相位概念，分数延迟读出即相位调制（flanger 的 LFO 换成 Mod 口音频）。复用 `ModDelayLine`（flanger 的线性插值延迟线）。`SWING = 2 ms`、`base = SWING + 1` 样本（tap 恒读过去）、容量 `2·SWING + 4`；偏移硬 clamp ±SWING 保 RT 安全。固有 base 延迟**不报 `latency_samples`**（flanger/chorus 先例）。
+- **PM**：偏移 = `depth · SWING · mod`，调制器直接映射。**FM**：调制器经**泄漏积分器**（one-pole τ = 250 ms）再映射，`INT_NORM = 2π·220/sr`（220 Hz 满幅正弦 → 归一化驱动 ≈ 1）。**实施期勘误**：原定「DC blocker + 纯积分」对阶跃瞬态积累 `1/(1−R)` 的永久偏移（无回落，tap 卡死满摆幅），被泄漏积分器取代——250 ms ≫ 音频调制器周期（220 Hz = 4.5 ms）几乎无衰减，DC 偏移被缓慢放掉。
+- **mode 切换在实时线程自检**（F53-D5）：每块头 `advance(SLOT_MODE)`（离散块界吸附），与 `self.mode` 不同则重建延迟线并清零积分器；不改 `set_param`（结构线程不碰 RT 状态）。`swing` 构造期取整整数样本——整数 delay 读出插值分数为零（测试断言 `1e-6` 需要它，f32 的 `2e-3 × 48000 = 96.000004` 会让 parked tap 漏出 1.5e-5 能量）。
+- **UI / CLI / MCP 零改动**：`enumeration` + `inline_row()` 跟随 Saturation mode 先例（inline caption 显枚举名、Inspector ComboBox、`effect_slot` 词汇表自动获得 `mode` 槽）。model 侧 `ModulatorParams.mode`（serde default 0）→ 旧工程（无 mode 字段）与 mode 0 数学逐样本一致（零回归）。
+- **测试**：modulator 20 项（F-052 的 8 项全保留 + FM/PM 12 项：PM 恒定延迟脉冲位置 / FM 静音调制器锁 base / FM 正弦扫频 vs depth=0 基准 / 模式切换双向 reset / 三模式直通与满幅）。跨块断言用「全局输出 + peak 位置」结构——块内 index 与延迟样本数差一个 push-后-read 的偏移，首轮实现就是栽在这里。`fmt` / `clippy -D warnings` / `test --workspace` 全绿。
 
 ### Z0：双音频输入口 + Ring Mod（2026-11-08）
 
