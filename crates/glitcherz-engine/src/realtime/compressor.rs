@@ -69,7 +69,7 @@ const BASE_PARAMS: [ParamSpec; 8] = [
         .short("mkup")
         .inline_row(),
     ParamSpec::gain("mix", Unit::Percent, 0.0, 1.0, 1.0),
-    ParamSpec::switch_with("stereo_link", 1.0, ParamFlags::STEREO_LINK),
+    ParamSpec::switch_with("stereo_link", 1.0, ParamFlags::STEREO_LINK).inline_row(),
 ];
 
 /// The shared parameters (E2b order) plus the keying switch (Z1 merge).
@@ -80,7 +80,7 @@ const fn compressor_params() -> [ParamSpec; 9] {
         params[index] = BASE_PARAMS[index];
         index += 1;
     }
-    params[SLOT_SIDECHAIN as usize] = ParamSpec::switch("sidechain", 0.0);
+    params[SLOT_SIDECHAIN as usize] = ParamSpec::switch("sidechain", 0.0).inline_row();
     params
 }
 
@@ -455,7 +455,7 @@ mod tests {
         assert_eq!(validate_descriptor(&DESCRIPTOR), Ok(()));
         assert!(DESCRIPTOR.is_linkable());
         assert_eq!(DESCRIPTOR.link_slot(), Some(SLOT_LINK));
-        assert_eq!(DESCRIPTOR.inline_slots().count(), 3);
+        assert_eq!(DESCRIPTOR.inline_slots().count(), 5);
     }
 
     // --- The pure gain computer -------------------------------------------

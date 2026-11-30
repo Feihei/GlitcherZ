@@ -17,10 +17,11 @@ use eframe::egui;
 use egui::{Color32, FontId, Pos2, Rect, Sense, Stroke, Vec2};
 
 use glitcherz_model::{
-    AutoParam, BuiltinEffectKind, CableDoc, CableKind, ChannelParam, CurveMapParams, GraphDoc,
-    LFO_DIVISION_LABELS, LayoutDoc, MAX_AUDIO_TRACKS, MAX_AUTO_TRACKS, MAX_KEYBOARD_OCTAVE,
-    MAX_MIDI_TRACKS, MAX_MIXER_CHANNELS, MIN_MIXER_CHANNELS, MidiSource, NodeDoc, NodeParam,
-    PortRef, TrackKind, VoiceSpec, note_name, timeline_in_port, timeline_in_port_kind,
+    AutoParam, BuiltinEffectKind, CableDoc, CableKind, ChannelParam, CurveMapParams, EffectParams,
+    GraphDoc, LFO_DIVISION_LABELS, LayoutDoc, MAX_AUDIO_TRACKS, MAX_AUTO_TRACKS,
+    MAX_KEYBOARD_OCTAVE, MAX_MIDI_TRACKS, MAX_MIXER_CHANNELS, MIN_MIXER_CHANNELS, MidiSource,
+    NodeDoc, NodeParam, PortRef, TrackKind, VoiceSpec, note_name, timeline_in_port,
+    timeline_in_port_kind,
 };
 
 /// Inline parameter identity for built-in node kinds (G5, spec
@@ -289,6 +290,26 @@ fn inline_params_of(node: &NodeDoc) -> Vec<InlineParamSpec> {
         NodeDoc::Feedback { .. } => FEEDBACK_INLINE.to_vec(),
         NodeDoc::Input { .. } => INPUT_INLINE.to_vec(),
         _ => Vec::new(),
+    }
+}
+
+/// Choice list of an effect slot that renders as option buttons (F-054):
+/// enum slots expose their descriptor choices, bool switches expose Off/On.
+/// `None` = the row keeps the slider rail as before.
+fn effect_slot_button_choices(params: &EffectParams, slot: u8) -> Option<Vec<(u8, String)>> {
+    let spec = crate::effect::descriptor(params).spec(slot)?;
+    match spec.unit {
+        glitcherz_engine::realtime::Unit::Enum => Some(
+            spec.choices
+                .iter()
+                .enumerate()
+                .map(|(index, caption)| (index as u8, caption.to_string()))
+                .collect(),
+        ),
+        glitcherz_engine::realtime::Unit::Bool => {
+            Some(vec![(0, "Off".to_string()), (1, "On".to_string())])
+        }
+        _ => None,
     }
 }
 
@@ -4711,14 +4732,22 @@ pub fn show(ui: &mut egui::Ui, state: &mut PatchState, deps: PatchDeps<'_>) -> V
                 .iter()
                 .map(|spec| {
                     let (value, min, max) = inline_doc_value(node, spec.param);
-                    InlineRow {
+                    let mut row = InlineRow {
                         label: spec.label.to_string(),
                         param: InlineParamId::BuiltIn(spec.param),
                         value,
                         min,
                         max,
                         choices: Vec::new(),
+                    };
+                    // F-054: enum / bool effect slots render as a horizontal
+                    // button strip on the node instead of a numeric slider.
+                    if let (InlineParam::EffectSlot(slot), NodeDoc::Effect { params, .. }) =
+                        (spec.param, node)
+                    {
+                        row.choices = effect_slot_button_choices(params, slot).unwrap_or_default();
                     }
+                    row
                 })
                 .collect(),
         };
@@ -4876,6 +4905,65 @@ pub fn show(ui: &mut egui::Ui, state: &mut PatchState, deps: PatchDeps<'_>) -> V
                 }
                 if enabled {
                     resp.on_hover_text(format!("{label}: {caption}"));
+                }
+                continue;
+            }
+            // ---- Option button row (F-054): enum / bool effect slots as a ----
+            // ---- horizontal strip of buttons, not a numeric slider ----
+            if !choices.is_empty()
+                && matches!(param, InlineParamId::BuiltIn(InlineParam::EffectSlot(_)))
+            {
+                let count = choices.len() as f32;
+                let gap = 3.0 * state.zoom;
+                let button_w = ((hit.width() - gap * (count - 1.0)) / count).max(10.0);
+                for (index, (choice, caption)) in choices.iter().enumerate() {
+                    let left = hit.left() + index as f32 * (button_w + gap);
+                    let button = Rect::from_min_max(
+                        Pos2::new(left, strip.top() + 1.5 * state.zoom),
+                        Pos2::new(
+                            (left + button_w).min(hit.right()),
+                            strip.bottom() - 1.5 * state.zoom,
+                        ),
+                    );
+                    let selected = (f64::from(*choice) - value).abs() < 0.5;
+                    let (fill, text, stroke) = if selected {
+                        (
+                            Color32::from_gray(120),
+                            Color32::from_gray(15),
+                            Color32::from_gray(200),
+                        )
+                    } else {
+                        (
+                            Color32::from_gray(48),
+                            Color32::from_gray(170),
+                            Color32::from_gray(84),
+                        )
+                    };
+                    painter.rect_filled(button, 2.0 * state.zoom, fill);
+                    painter.rect_stroke(
+                        button,
+                        2.0 * state.zoom,
+                        Stroke::new(1.0, stroke),
+                        egui::StrokeKind::Inside,
+                    );
+                    painter.text(
+                        button.center(),
+                        egui::Align2::CENTER_CENTER,
+                        caption,
+                        FontId::proportional(9.0 * state.zoom),
+                        text,
+                    );
+                    let resp = ui.allocate_rect(button, Sense::click());
+                    if resp.clicked() {
+                        actions.push(PatchAction::SetInlineParam {
+                            node: doc_id,
+                            param,
+                            value: f32::from(*choice),
+                        });
+                    }
+                    let _ = resp
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                        .on_hover_text(format!("{label}: {caption}"));
                 }
                 continue;
             }
@@ -7217,7 +7305,12 @@ mod tests {
             delay: None,
         };
         let labels: Vec<&str> = inline_params_of(&comp).iter().map(|s| s.label).collect();
-        assert_eq!(labels, vec!["thr", "ratio", "mkup"]);
+        // F-054: the stereo_link / sidechain switches ride on the node as
+        // option buttons, so the compressor grew from three rows to five.
+        assert_eq!(
+            labels,
+            vec!["thr", "ratio", "mkup", "stereo_link", "sidechain"]
+        );
 
         let mixer = NodeDoc::Mixer {
             node_id: 6,
@@ -7459,6 +7552,34 @@ mod tests {
         assert_eq!(inline_ratio(7.0, 3.0, 3.0), 0.5);
         assert_eq!(inline_ratio(-5.0, 0.0, 1.0), 0.0);
         assert_eq!(inline_ratio(5.0, 0.0, 1.0), 1.0);
+    }
+
+    #[test]
+    fn effect_slot_buttons_cover_enum_and_bool_slots() {
+        // F-054: the Modulator's mode slot is a three-choice enum and the
+        // compressor's switches are Off/On pairs; plain slider slots keep
+        // the rail.
+        let mode = EffectParams::Modulator(Box::default());
+        let choices = effect_slot_button_choices(&mode, 2).expect("mode is an enum slot");
+        assert_eq!(
+            choices,
+            vec![
+                (0, "Ring/AM".to_string()),
+                (1, "FM".to_string()),
+                (2, "PM".to_string())
+            ]
+        );
+        let compressor = EffectParams::Compressor(Box::default());
+        for slot in [7u8, 8] {
+            let choices =
+                effect_slot_button_choices(&compressor, slot).expect("switch slots render buttons");
+            assert_eq!(choices, vec![(0, "Off".to_string()), (1, "On".to_string())]);
+        }
+        let delay = EffectParams::Delay(glitcherz_model::DelayParams::default());
+        assert!(
+            effect_slot_button_choices(&delay, 0).is_none(),
+            "slider slots stay sliders"
+        );
     }
 
     #[test]

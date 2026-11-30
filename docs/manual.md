@@ -325,7 +325,11 @@ curve 片段不另开画布：它在卷帘下方占一条 lane，与上方的音
 FM / PM 的湿路径有约 2 ms 的固有延迟（调制延迟线的基准读点，与 Flanger / Chorus
 同类，不做 PDC 报告）；`depth` 是延迟摆幅比例（`1` = 满摆幅 2 ms）。
 
-`Compressor` 的 `sidechain` 开关默认**关闭**（在 Inspector 最下方）：
+`mode` 与 `mix` / `depth` 一样直接显示在节点上——mode 是一排三个按钮
+（`Ring/AM` / `FM` / `PM`），点按钮即切换。
+
+`Compressor` 的 `sidechain` 开关默认**关闭**。节点上有 `stereo_link` 与
+`sidechain` 两个 On/Off 按钮（Inspector 里同样可调）：
 
 - **关闭**：用 `Main` 自己检测，`Mod` 口的线被完全忽略，行为就是普通压缩器。
   接好键控源之后再把开关打开。

@@ -36,6 +36,7 @@
 - [x] **macOS 平台修缮（F-050，2026-11-25 交付）**：`Ctrl` 命令键在 macOS 上换成 `Cmd`（含"按 `Cmd+字母` 会误弹音"的全局守卫）、触控板无中键与捏合失效、CLAP/VST3 默认目录只有 Windows、界面提示与 `docs` 口径——见下方小节与 `spec/platform-keys.md`。
 - [x] **Modulator（F-052，2026-11-29 交付）**：Z0 Ring Mod 升级为 Ring/AM 合一的 `Modulator`（`depth` 连续覆盖两端），serde alias `ring_mod` 保旧工程；**不做**五合一综合 modulator 节点（ring/AM 与 FM/phase/vocoder 状态与参数集异构；FM/phase 若做须另立项）——见 `spec/modulator.md`。
 - [x] **Modulator FM/PM（F-053，2026-11-29 交付）**：F-052 排除的 FM / PM 并入 Modulator（`mode` 三档：Ring/AM / FM / PM），物理实现 = 调制延迟线（`ModDelayLine` 复用），FM 用泄漏积分器（τ 250 ms，勘误：取代 DC blocker + 纯积分）；`depth` 跨模式复用为延迟摆幅；mode 0 与 F-052 逐样本一致（零回归）——见 `spec/modulator-fm-pm.md`。
+- [x] **Patch 内联选项按钮（F-054，2026-11-29 交付）**：patch 视图 inline 行的 enum 槽渲染为横向按钮排（mode 三按钮）、bool 槽渲染为 Off/On 按钮，`stereo_link` / `sidechain` 补 inline flag 上节点；点击走既有 `SetInlineParam` 路径（undo 与 Inspector 自动一致）——见 `spec/inline-option-buttons.md`。
 
 ## 吸附档位与磁性边界（F-045，2026-11-17 立项）
 

@@ -75,7 +75,8 @@
 | F-050 | 平台键位与提示修缮（macOS `Cmd` 化 / 捏合 / 插件默认目录 / 文案） | UI / PLUG | `platform-keys.md` | ✅ |
 | F-051 | macOS `.app` 打包与未签名安装指引 | IO | `macos-app-bundle.md` | ✅ |
 | F-052 | Modulator（Ring/AM 合一，depth 连续覆盖） | MIX / ENGINE | `modulator.md` | ✅ |
-| F-053 | Modulator FM/PM 模式（调制延迟线） | MIX / ENGINE | `modulator-fm-pm.md` | |
+| F-053 | Modulator FM/PM 模式（调制延迟线） | MIX / ENGINE | `modulator-fm-pm.md` | ✅ |
+| F-054 | Patch 视图内联选项按钮（enum/bool 槽） | UI / MIX | `inline-option-buttons.md` | |
 
 > 无独立 spec 的历史条目（transport / 文件管理 U2 / U10 / U14 / I 系列 / B2 / W3a–c 等）保留字母别名，不做回溯编号；新特性一律先写 spec 再领号。
 
@@ -194,6 +195,15 @@ spec `.agents/spec/modulator-fm-pm.md`。F-052 排除的 FM / PM 经用户确认
 - **mode 切换在实时线程自检**（F53-D5）：每块头 `advance(SLOT_MODE)`（离散块界吸附），与 `self.mode` 不同则重建延迟线并清零积分器；不改 `set_param`（结构线程不碰 RT 状态）。`swing` 构造期取整整数样本——整数 delay 读出插值分数为零（测试断言 `1e-6` 需要它，f32 的 `2e-3 × 48000 = 96.000004` 会让 parked tap 漏出 1.5e-5 能量）。
 - **UI / CLI / MCP 零改动**：`enumeration` + `inline_row()` 跟随 Saturation mode 先例（inline caption 显枚举名、Inspector ComboBox、`effect_slot` 词汇表自动获得 `mode` 槽）。model 侧 `ModulatorParams.mode`（serde default 0）→ 旧工程（无 mode 字段）与 mode 0 数学逐样本一致（零回归）。
 - **测试**：modulator 20 项（F-052 的 8 项全保留 + FM/PM 12 项：PM 恒定延迟脉冲位置 / FM 静音调制器锁 base / FM 正弦扫频 vs depth=0 基准 / 模式切换双向 reset / 三模式直通与满幅）。跨块断言用「全局输出 + peak 位置」结构——块内 index 与延迟样本数差一个 push-后-read 的偏移，首轮实现就是栽在这里。`fmt` / `clippy -D warnings` / `test --workspace` 全绿。
+
+### F-054 · Patch 视图内联选项按钮（2026-11-29）
+
+spec `.agents/spec/inline-option-buttons.md`。用户反馈：Modulator 的 `mode` 与 Compressor 的 `stereo_link` / `sidechain` 应直接显示在 patch 视图的节点上。两个缺口：inline 行渲染把**所有** EffectSlot 一律画成数字滑条（mode 显示 0/1/2 无从分辨），且 compressor 的两个开关根本没有 `inline_row()` flag（节点上完全看不到）。
+
+- **渲染分支**（`patch.rs`）：EffectSlot 的 `Unit::Enum` 槽画横向按钮排（descriptor `choices` 每项一个按钮，当前值高亮，风格跟随 `channel_toggle`），`Unit::Bool` 槽画 Off/On 两按钮；选择数据源抽为纯函数 `effect_slot_button_choices(params, slot)`（Enum → choices / Bool → Off+On / 其余 → None 保持滑条）。点击发既有 `PatchAction::SetInlineParam`——undo 与 Inspector 同步自动一致，无新动作类型。
+- **compressor 开关上节点**：`stereo_link` / `sidechain` 补 `.inline_row()`（const fn 链式调用合法），inline 行数 3 → 5（`descriptor_is_well_formed` 计数断言同步）。盒高由 `inline_row_count` 自动适应。
+- **宽度现实**：`hit` 区域 ≈100px @zoom 1，三按钮各 ≈31px，最长的 "Ring/AM"（9px 字体 ≈33px）略紧但可读，hover text 兜底全名；按钮宽下限 10px·z。不做文字缩放（D4）。
+- **验收**：`effect_slot_buttons_cover_enum_and_bool_slots`（enum/bool/slider 三类覆盖）+ inline 计数断言 + `fmt` / `clippy -D warnings` / `test --workspace` 全绿；Inspector ComboBox / CLI / MCP 不受影响。
 
 ### Z0：双音频输入口 + Ring Mod（2026-11-08）
 
