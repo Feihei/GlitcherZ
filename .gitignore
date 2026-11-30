@@ -24,6 +24,7 @@ presets/
 .arts/
 .box-agent/
 .box-agent-scratch/
+.security/
 
 # Dev tool 输出（dexed_dump_param_table 测试写入）/ Dev tool output
 dexed_params.txt
