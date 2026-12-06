@@ -54,13 +54,13 @@ use glitcherz_engine::realtime::{
 use glitcherz_engine::{MidiTarget, Sf2Library, Sf2Preset};
 use glitcherz_model::{
     ArpeggiatorParams, AutoParam, AutoPoint, CableKind, ChannelParam, ControlClip, ControlTrack,
-    CtrlKind, CurveInterp, CurveMapParams, DEFAULT_KEYBOARD_OCTAVE, EffectParams, GraphDoc,
-    LFO_DIVISION_LABELS, LfoParams, LfoWaveform, MAX_ARRANGEMENT_TICKS, MAX_AUTO_TRACKS,
-    MAX_CLIPS_PER_TRACK, MAX_KEYBOARD_OCTAVE, MAX_MARKERS, MAX_MIDI_TRACKS, MAX_MIXER_CHANNELS,
-    MAX_NODES, MIN_MIXER_CHANNELS, Marker, MeterMarker, MidiClip, MidiEnvelopeParams, MidiSource,
-    MidiTrack, ModalParams, NodeDoc, NodeParam, Note, OrganParams, PluckParams, PortRef,
-    PortamentoParams, Project, SamplePlayMode, SongLoop, SynthParams, SynthWaveform, TrackKind,
-    VoiceSpec, WavetableParams,
+    CtrlKind, CurveData, CurveInterp, CurveMapParams, DEFAULT_KEYBOARD_OCTAVE, EffectParams,
+    GraphDoc, LFO_DIVISION_LABELS, LfoParams, LfoWaveform, MAX_ARRANGEMENT_TICKS, MAX_AUTO_TRACKS,
+    MAX_CLIPS_PER_TRACK, MAX_CURVE_POINTS, MAX_KEYBOARD_OCTAVE, MAX_MARKERS, MAX_MIDI_TRACKS,
+    MAX_MIXER_CHANNELS, MAX_NODES, MIN_MIXER_CHANNELS, Marker, MeterMarker, MidiClip,
+    MidiEnvelopeParams, MidiSource, MidiTrack, ModalParams, NodeDoc, NodeParam, Note, OrganParams,
+    PluckParams, PortRef, PortamentoParams, Project, SamplePlayMode, SongLoop, SynthParams,
+    SynthWaveform, TrackKind, VoiceSpec, WavetableParams,
 };
 
 pub mod autosave;

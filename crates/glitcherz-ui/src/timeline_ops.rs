@@ -1401,25 +1401,31 @@ impl GlitcherZApp {
         value: f32,
         dragging: bool,
     ) {
-        let Some((offset, span, length, start, looping)) = self
+        let Some((offset, span, length, start, looping, can_add)) = self
             .project()
             .control_tracks
             .get(track)
             .and_then(|t| t.clips.get(clip))
             .map(|c| {
+                let curve = self.project().curve_data_of(c);
                 (
                     c.source_offset,
                     c.span_ticks,
-                    self.project()
-                        .curve_data_of(c)
-                        .map_or(1, |d| d.length_ticks),
+                    curve.map_or(1, |d| d.length_ticks),
                     c.start_ticks,
                     c.loop_ticks.is_some(),
+                    curve_can_upsert(curve, from, tick),
                 )
             })
         else {
             return;
         };
+        // Refuse before growing the clip or opening an edit: an oversized
+        // curve fails `Project::validate`, which blocks both save and recovery.
+        if !can_add {
+            self.set_message(format!("Curve limit reached ({MAX_CURVE_POINTS})"));
+            return;
+        }
         let bar = i64::from(self.project().ticks_per_bar_at(start).max(1));
         let growth = curve_growth(offset, span, length, tick, bar, looping);
         let before = self.begin_edit();
@@ -2609,6 +2615,26 @@ fn content_span_cap(content_end: i64, offset: i64, bar: i64) -> u32 {
     u32::try_from((limit - offset).max(1)).unwrap_or(u32::MAX)
 }
 
+/// Whether an anchor can be placed at `tick` without breaking the save-time
+/// `MAX_CURVE_POINTS` cap. Freehand drawing drops one anchor per frame, so the
+/// UI has to refuse before the document grows past a limit that would make
+/// both saving and autosave recovery fail. `from` is the anchor being dragged:
+/// moving it frees its old slot, and replacing the anchor at `tick` keeps the
+/// count unchanged.
+fn curve_can_upsert(curve: Option<&CurveData>, from: Option<u32>, tick: u32) -> bool {
+    let Some(curve) = curve else {
+        return true;
+    };
+    if curve.points.iter().any(|p| p.tick == tick) {
+        return true;
+    }
+    let mut count = curve.points.len();
+    if from.is_some_and(|from| from != tick && curve.points.iter().any(|p| p.tick == from)) {
+        count -= 1;
+    }
+    count < MAX_CURVE_POINTS
+}
+
 /// F-049: the content length and window span a control clip needs so an
 /// anchor at `tick` (data ticks) fits inside both. `None` when it already
 /// does, or when the clip has an explicit loop (anchors live inside the loop;
@@ -2974,7 +3000,9 @@ fn resize_curve_clip(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use glitcherz_model::{AudioClip, CurveData, MidiData, MidiTrack, Sequence, TICKS_PER_BAR};
+    use glitcherz_model::{
+        AudioClip, AutoPoint, CurveData, MidiData, MidiTrack, Sequence, TICKS_PER_BAR,
+    };
 
     fn clip_with_one_note(project: &mut Project) -> MidiClip {
         let data = project.push_midi_data(MidiData {
@@ -2998,6 +3026,24 @@ mod tests {
         };
         project.midi_tracks[0].clips.push(clip.clone());
         clip
+    }
+
+    /// Freehand drawing stops at the save-time cap; replacing an anchor or
+    /// dragging one to a new tick still works because neither grows the count.
+    #[test]
+    fn curve_upsert_stops_at_the_save_limit() {
+        let mut curve = CurveData::default();
+        for i in 0..MAX_CURVE_POINTS {
+            curve.points.push(AutoPoint {
+                tick: i as u32 * 10,
+                value: 0.5,
+            });
+        }
+        assert!(!curve_can_upsert(Some(&curve), None, 1000));
+        assert!(curve_can_upsert(Some(&curve), None, 0));
+        assert!(curve_can_upsert(Some(&curve), Some(0), 1000));
+        assert!(!curve_can_upsert(Some(&curve), Some(1000), 1000));
+        assert!(curve_can_upsert(None, None, 1000));
     }
 
     /// F-041 M10: a window stretch never copies or mutates the shared content, so
