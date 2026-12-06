@@ -1298,10 +1298,12 @@ fn open_output(
 }
 
 /// Enumerates the host's output device names (for diagnostics,
-/// non-real-time).
+/// non-real-time). Uses the same filter as [`open_output`] so a name picked
+/// from this list is always resolvable there; `default_host().devices()`
+/// also returns input-only devices, which cannot open an output stream.
 pub fn available_outputs() -> Vec<String> {
     let host = cpal::default_host();
-    let Ok(devices) = host.devices() else {
+    let Ok(devices) = host.output_devices() else {
         return Vec::new();
     };
     devices.map(|d| d.to_string()).collect()
