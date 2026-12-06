@@ -5,6 +5,14 @@
 
 use super::*;
 
+/// F-055 M3: the document ids produced by one cluster install, keyed by the
+/// source (template / clipboard) id. Lets a caller splice the installed entry
+/// and exit nodes into an existing cable.
+pub(crate) struct ClusterInstall {
+    pub(crate) mapping: std::collections::HashMap<u64, u64>,
+    pub(crate) created: Vec<u64>,
+}
+
 impl GlitcherZApp {
     // ---- Node patch (P5d, spec §9 P5d) ----
 
@@ -242,6 +250,14 @@ impl GlitcherZApp {
                 patch::PatchAction::CopySelection => self.copy_patch_selection(),
                 patch::PatchAction::PasteNodes { at } => self.paste_patch_nodes(at),
                 patch::PatchAction::DuplicateNodes { at } => self.duplicate_patch_nodes(at),
+                patch::PatchAction::SavePatchPreset => self.save_patch_preset(),
+                patch::PatchAction::LoadPatchPreset { at } => self.load_patch_preset(at),
+                patch::PatchAction::ApplyPatchPreset { path, at } => {
+                    self.apply_patch_preset_at(&path, at);
+                }
+                patch::PatchAction::ManagePatchPresets { at } => {
+                    self.open_patch_preset_manager(at);
+                }
                 patch::PatchAction::AddNode { source, at } => {
                     self.add_patch_node(source, at);
                 }
@@ -618,7 +634,7 @@ impl GlitcherZApp {
                 return;
             }
         };
-        self.insert_node_cluster(copy, at, "Paste Nodes");
+        let _ = self.insert_node_cluster(copy, at, "Paste Nodes");
     }
 
     /// F-040: `Shift+D` — duplicate the current selection at `at` without
@@ -641,14 +657,22 @@ impl GlitcherZApp {
         let Some(copy) = clipboard::NodesCopy::collect(nodes, cables) else {
             return;
         };
-        self.insert_node_cluster(copy, at, "Duplicate Nodes");
+        let _ = self.insert_node_cluster(copy, at, "Duplicate Nodes");
     }
 
     /// Installs a copied node cluster: fresh ids, engine install, internal
     /// cables reconnected, positions shifted so the top-left corner lands on
     /// `at`. One undo step. A node the engine refuses is skipped individually
     /// (with its cables) so the document and the engine stay in sync.
-    fn insert_node_cluster(&mut self, copy: clipboard::NodesCopy, at: egui::Pos2, label: &str) {
+    ///
+    /// Returns the source→new id mapping and the created document ids; `None`
+    /// when nothing could be installed (the status message says why).
+    pub(crate) fn insert_node_cluster(
+        &mut self,
+        copy: clipboard::NodesCopy,
+        at: egui::Pos2,
+        label: &str,
+    ) -> Option<ClusterInstall> {
         let sample_rate = self.engine.info().sample_rate;
         let positions = copy.placed(at);
         let before = self.begin_edit();
@@ -749,9 +773,10 @@ impl GlitcherZApp {
                 "nothing selected"
             };
             self.set_message(format!("{label} failed: {hint}"));
-            return;
+            return None;
         }
         self.commit_edit(label, before);
+        let node_count = created.len();
         self.patch_state.select_node_ids(&created);
         let suffix = if skipped > 0 {
             format!(" ({skipped} skipped)")
@@ -759,8 +784,811 @@ impl GlitcherZApp {
             String::new()
         };
         self.set_message(format!(
-            "{label}: {} node(s), {cable_count} cable(s){suffix}",
-            created.len()
+            "{label}: {node_count} node(s), {cable_count} cable(s){suffix}"
+        ));
+        Some(ClusterInstall { mapping, created })
+    }
+
+    // ---- Patch presets (F-055 M1) ----
+
+    /// F-055 M2: captures the selection and opens the naming modal. The modal
+    /// writes into `presets/patch/<name>.glzpatch`; saving stays a file
+    /// operation, not an undoable edit (D14).
+    pub(crate) fn save_patch_preset(&mut self) {
+        let Some(preset) = self.collect_patch_preset() else {
+            return;
+        };
+        self.patch_preset_dialog = Some(PatchPresetSaveDialog {
+            preset,
+            name: "preset".to_string(),
+            error: None,
+            focus: true,
+            confirm_overwrite: false,
+        });
+    }
+
+    /// Normalizes the selected nodes into a fragment, capturing live plugin
+    /// state first. On failure the reason is already in the status bar.
+    fn collect_patch_preset(&mut self) -> Option<glitcherz_model::PatchPreset> {
+        let ids = self.patch_state.selected_node_ids();
+        if ids.is_empty() {
+            self.set_error("Save preset: nothing selected".to_string());
+            return None;
+        }
+        let mut nodes = Vec::with_capacity(ids.len());
+        for id in ids {
+            let Some(node) = self.project().graph.node_by_id(id).cloned() else {
+                continue;
+            };
+            if !node.is_preset_node() {
+                self.set_error(format!(
+                    "Save preset: node {id} ({}) cannot be saved",
+                    node.kind_key()
+                ));
+                return None;
+            }
+            let mut node = node;
+            self.capture_preset_plugin_state(id, &mut node);
+            let pos = self.patch_state.node_position(id).unwrap_or_default();
+            nodes.push((node, [pos.x, pos.y]));
+        }
+        let cables = self.project().graph.cables.clone();
+        let base_dir = self.project().base_dir.clone();
+        match glitcherz_model::PatchPreset::from_selection(&nodes, &cables, base_dir.as_deref()) {
+            Ok(preset) => Some(preset),
+            Err(err) => {
+                self.set_error(format!("Save preset failed: {err}"));
+                None
+            }
+        }
+    }
+
+    /// F-055: loads a `.glzpatch` file through a file dialog.
+    pub(crate) fn load_patch_preset(&mut self, at: egui::Pos2) {
+        let Some(path) = rfd::FileDialog::new()
+            .add_filter("GlitcherZ Patch Preset", &["glzpatch"])
+            .pick_file()
+        else {
+            return;
+        };
+        self.apply_patch_preset_at(&path, at);
+    }
+
+    /// Applies a known preset file. A single-node instrument / effect preset
+    /// applies **in place** when exactly one same-kind node is selected (D9);
+    /// with one audio cable selected and both boundary ports present, the
+    /// fragment is spliced into that cable (M3); everything else is
+    /// instantiated at `at` (D10).
+    pub(crate) fn apply_patch_preset_at(&mut self, path: &Path, at: egui::Pos2) {
+        let preset = match glitcherz_model::PatchPreset::load(path) {
+            Ok(preset) => preset,
+            Err(err) => {
+                self.set_error(format!("Load preset failed: {err}"));
+                return;
+            }
+        };
+        let selected = self.patch_state.selected_node_ids();
+        if let [preset_node] = preset.nodes.as_slice()
+            && selected.len() == 1
+            && matches!(
+                preset.kind(),
+                glitcherz_model::PresetKind::Instrument | glitcherz_model::PresetKind::Effect
+            )
+            && let Some(target) = self.project().graph.node_by_id(selected[0]).cloned()
+            && matches!(
+                (&target, preset_node),
+                (NodeDoc::Instrument { .. }, NodeDoc::Instrument { .. })
+                    | (NodeDoc::Effect { .. }, NodeDoc::Effect { .. })
+            )
+        {
+            match self.apply_single_node_preset(selected[0], preset_node) {
+                Ok(()) => {
+                    self.set_message(format!("Preset applied: {}", file_label(path)));
+                    return;
+                }
+                Err(err) => {
+                    self.set_error(format!("Apply preset failed: {err}"));
+                    return;
+                }
+            }
+        }
+        // F-055 M3: one selected audio cable + a fragment with both boundary
+        // ports → splice. Missing ports or a non-audio cable fall back to the
+        // independent-cluster path below (spec §5.3).
+        let cable_indices = self.patch_state.selected_cable_indices();
+        if let [cable_index] = cable_indices.as_slice()
+            && let (Some((entry, entry_port)), Some(exit)) =
+                (preset.ports.audio_in, preset.ports.audio_out)
+            && let Some(cable) = self.project().graph.cables.get(*cable_index).cloned()
+            && splice_endpoints(&cable).is_ok()
+        {
+            self.insert_patch_preset_in_cable(
+                &preset,
+                *cable_index,
+                &cable,
+                entry,
+                entry_port,
+                exit,
+                at,
+            );
+            return;
+        }
+        self.instantiate_patch_preset(&preset, at);
+    }
+
+    /// F-055 M2 / M4: names + writes a captured fragment into
+    /// `presets/patch/`. A pre-existing file asks for overwrite confirmation.
+    pub(crate) fn patch_preset_save_dialog(&mut self, ctx: &egui::Context) {
+        let Some(mut dialog) = self.patch_preset_dialog.take() else {
+            return;
+        };
+        let mut close = false;
+        let mut save = false;
+        let modal =
+            egui::Modal::new(egui::Id::unique("glitcherz_patch_preset_save")).show(ctx, |ui| {
+                ui.set_width(360.0);
+                ui.heading("Save Patch Preset");
+                ui.label("Name");
+                let response =
+                    ui.add(egui::TextEdit::singleline(&mut dialog.name).hint_text("preset"));
+                if dialog.focus {
+                    response.request_focus();
+                    dialog.focus = false;
+                }
+                if response.changed() {
+                    // Editing the name invalidates a pending overwrite.
+                    dialog.confirm_overwrite = false;
+                }
+                ui.weak(format!(
+                    "presets/patch/<name>.{}",
+                    glitcherz_model::PATCH_PRESET_EXT
+                ));
+                if let Some(err) = &dialog.error {
+                    ui.colored_label(ui.visuals().error_fg_color, err);
+                }
+                if dialog.confirm_overwrite {
+                    ui.colored_label(
+                        ui.visuals().warn_fg_color,
+                        format!("'{}' already exists. Overwrite?", dialog.name.trim()),
+                    );
+                }
+                ui.add_space(8.0);
+                let valid = sanitize_preset_name(&dialog.name).is_some();
+                ui.horizontal(|ui| {
+                    let cancel_label = if dialog.confirm_overwrite {
+                        "Back"
+                    } else {
+                        "Cancel"
+                    };
+                    if ui.button(cancel_label).clicked() {
+                        if dialog.confirm_overwrite {
+                            dialog.confirm_overwrite = false;
+                        } else {
+                            close = true;
+                        }
+                    }
+                    let save_label = if dialog.confirm_overwrite {
+                        "Overwrite"
+                    } else {
+                        "Save"
+                    };
+                    if ui
+                        .add_enabled(valid, egui::Button::new(save_label))
+                        .clicked()
+                    {
+                        save = true;
+                    }
+                });
+                if valid && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                    save = true;
+                }
+            });
+        if modal.should_close() {
+            close = true;
+        }
+        if close {
+            return;
+        }
+        if save {
+            let Some(name) = sanitize_preset_name(&dialog.name) else {
+                dialog.error = Some("Enter a preset name".to_string());
+                self.patch_preset_dialog = Some(dialog);
+                return;
+            };
+            let path = patch_preset_library_root()
+                .join(format!("{name}.{}", glitcherz_model::PATCH_PRESET_EXT));
+            if path.exists() && !dialog.confirm_overwrite {
+                dialog.confirm_overwrite = true;
+                dialog.error = None;
+                self.patch_preset_dialog = Some(dialog);
+                return;
+            }
+            if let Some(parent) = path.parent()
+                && let Err(err) = std::fs::create_dir_all(parent)
+            {
+                dialog.error = Some(format!("Could not create presets/patch: {err}"));
+                self.patch_preset_dialog = Some(dialog);
+                return;
+            }
+            match dialog.preset.save(&path) {
+                Ok(()) => {
+                    self.set_message(format!("Preset saved: {name}"));
+                    log::info!("Patch preset saved: {}", path.display());
+                    // The next menu open must see the new file.
+                    self.patch_state.preset_library_dirty = true;
+                }
+                Err(err) => {
+                    dialog.error = Some(err);
+                    self.patch_preset_dialog = Some(dialog);
+                }
+            }
+            return;
+        }
+        self.patch_preset_dialog = Some(dialog);
+    }
+
+    /// F-055 M4: opens the management modal with a fresh library scan.
+    pub(crate) fn open_patch_preset_manager(&mut self, at: egui::Pos2) {
+        self.patch_preset_manager = Some(PatchPresetManager {
+            at,
+            entries: patch::list_patch_presets_in(&patch_preset_library_root()),
+            rename: None,
+            confirm_delete: None,
+            error: None,
+        });
+    }
+
+    /// F-055 M4: rename / delete / apply rows of `presets/patch/`. Rename and
+    /// delete are file operations (no undo, D14); apply uses the same L0 / M3 /
+    /// L1 path as the menu.
+    pub(crate) fn patch_preset_manager_dialog(&mut self, ctx: &egui::Context) {
+        let Some(mut manager) = self.patch_preset_manager.take() else {
+            return;
+        };
+        let mut close = false;
+        let mut apply_path: Option<PathBuf> = None;
+        let mut rename_start: Option<PathBuf> = None;
+        let mut delete_start: Option<PathBuf> = None;
+        let mut rename_commit: Option<(PathBuf, String)> = None;
+        let mut rename_cancel = false;
+        let mut delete_commit: Option<PathBuf> = None;
+        let mut delete_cancel = false;
+
+        let modal =
+            egui::Modal::new(egui::Id::unique("glitcherz_patch_preset_manager")).show(ctx, |ui| {
+                ui.set_width(520.0);
+                ui.heading("Manage Patch Presets");
+                ui.weak(format!(
+                    "presets/patch/ · {} file(s)",
+                    manager.entries.len()
+                ));
+                if let Some(err) = &manager.error {
+                    ui.colored_label(ui.visuals().error_fg_color, err);
+                }
+                ui.separator();
+                egui::ScrollArea::vertical()
+                    .max_height(320.0)
+                    .show(ui, |ui| {
+                        if manager.entries.is_empty() {
+                            ui.weak("No presets in presets/patch/");
+                        }
+                        for index in 0..manager.entries.len() {
+                            let path = manager.entries[index].path.clone();
+                            let name = manager.entries[index].name.clone();
+                            let label = match manager.entries[index].nodes {
+                                Some(1) => format!("{name} [1 node]"),
+                                Some(nodes) => format!("{name} [{nodes} nodes]"),
+                                None => format!("{name} [invalid]"),
+                            };
+                            let valid_file = manager.entries[index].nodes.is_some();
+                            ui.horizontal(|ui| {
+                                ui.label(label);
+                                let apply = ui.add_enabled(valid_file, egui::Button::new("Apply"));
+                                let apply = if valid_file {
+                                    apply
+                                } else {
+                                    apply.on_disabled_hover_text("The file failed validation")
+                                };
+                                if apply.clicked() {
+                                    apply_path = Some(path.clone());
+                                }
+                                if ui.button("Rename").clicked() {
+                                    rename_start = Some(path.clone());
+                                }
+                                if ui.button("Delete").clicked() {
+                                    delete_start = Some(path.clone());
+                                }
+                            });
+                            if manager.rename.as_ref().is_some_and(|r| r.path == path) {
+                                if let Some(rename) = manager.rename.as_mut() {
+                                    ui.horizontal(|ui| {
+                                        let response = ui.add(
+                                            egui::TextEdit::singleline(&mut rename.name)
+                                                .desired_width(260.0),
+                                        );
+                                        if response.lost_focus()
+                                            && ui.input(|i| i.key_pressed(egui::Key::Enter))
+                                        {
+                                            rename_commit =
+                                                Some((path.clone(), rename.name.clone()));
+                                        }
+                                        if ui.button("OK").clicked() {
+                                            rename_commit =
+                                                Some((path.clone(), rename.name.clone()));
+                                        }
+                                        if ui.button("Cancel").clicked() {
+                                            rename_cancel = true;
+                                        }
+                                    });
+                                    if let Some(err) = &rename.error {
+                                        ui.colored_label(ui.visuals().error_fg_color, err);
+                                    }
+                                }
+                            }
+                            if manager.confirm_delete.as_ref() == Some(&path) {
+                                ui.horizontal(|ui| {
+                                    ui.colored_label(
+                                        ui.visuals().warn_fg_color,
+                                        format!("Delete '{name}'?"),
+                                    );
+                                    if ui.button("Delete").clicked() {
+                                        delete_commit = Some(path.clone());
+                                    }
+                                    if ui.button("Cancel").clicked() {
+                                        delete_cancel = true;
+                                    }
+                                });
+                            }
+                            ui.separator();
+                        }
+                    });
+                ui.add_space(6.0);
+                if ui.button("Close").clicked() {
+                    close = true;
+                }
+            });
+        if modal.should_close() {
+            close = true;
+        }
+
+        if let Some(path) = rename_start {
+            let name = path
+                .file_stem()
+                .map(|stem| stem.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            manager.rename = Some(PatchPresetRename {
+                path,
+                name,
+                error: None,
+            });
+            manager.confirm_delete = None;
+        }
+        if let Some(path) = delete_start {
+            manager.confirm_delete = Some(path);
+            manager.rename = None;
+        }
+        if rename_cancel {
+            manager.rename = None;
+        }
+        if delete_cancel {
+            manager.confirm_delete = None;
+        }
+        if let Some((source, name)) = rename_commit {
+            match rename_patch_preset(&source, &name) {
+                Ok(destination) => {
+                    manager.rename = None;
+                    manager.entries = patch::list_patch_presets_in(&patch_preset_library_root());
+                    self.patch_state.preset_library_dirty = true;
+                    self.set_message(format!("Preset renamed: {}", file_label(&destination)));
+                }
+                Err(err) => {
+                    if let Some(rename) = manager.rename.as_mut() {
+                        rename.error = Some(err);
+                    }
+                }
+            }
+        }
+        if let Some(path) = delete_commit {
+            match std::fs::remove_file(&path) {
+                Ok(()) => {
+                    manager.confirm_delete = None;
+                    manager.entries = patch::list_patch_presets_in(&patch_preset_library_root());
+                    self.patch_state.preset_library_dirty = true;
+                    self.set_message(format!("Preset deleted: {}", file_label(&path)));
+                }
+                Err(err) => {
+                    manager.error = Some(format!("Delete failed: {err}"));
+                }
+            }
+        }
+
+        if apply_path.is_some() {
+            close = true;
+        }
+        if close {
+            let at = manager.at;
+            self.patch_preset_manager = None;
+            if let Some(path) = apply_path {
+                self.apply_patch_preset_at(&path, at);
+            }
+        } else {
+            self.patch_preset_manager = Some(manager);
+        }
+    }
+
+    /// Copies a plugin node's **live** state into the cloned document node
+    /// that is about to be written to a preset file.
+    fn capture_preset_plugin_state(&mut self, doc_id: u64, node: &mut NodeDoc) {
+        let blob = match self.node_guard(doc_id) {
+            Some(PluginGuard::Clap(guard)) => guard.save_state().ok(),
+            Some(PluginGuard::Vst3(guard)) => guard.save_state().ok(),
+            _ => None,
+        };
+        let Some(blob) = blob else {
+            return;
+        };
+        match node {
+            NodeDoc::Instrument {
+                voice: VoiceSpec::Clap { state, .. } | VoiceSpec::Vst3 { state, .. },
+                ..
+            }
+            | NodeDoc::Effect {
+                voice: VoiceSpec::Clap { state, .. } | VoiceSpec::Vst3 { state, .. },
+                ..
+            } => *state = blob,
+            _ => {}
+        }
+    }
+
+    /// L0 (D9): replaces one node's sound in place while keeping its
+    /// `node_id`, track, cables and automation endpoints.
+    fn apply_single_node_preset(
+        &mut self,
+        doc_id: u64,
+        preset_node: &NodeDoc,
+    ) -> Result<(), String> {
+        let target = self
+            .project()
+            .graph
+            .node_by_id(doc_id)
+            .cloned()
+            .ok_or_else(|| "the target node no longer exists".to_string())?;
+        let preset_voice = match preset_node {
+            NodeDoc::Instrument { voice, .. } | NodeDoc::Effect { voice, .. } => voice,
+            _ => return Err("the preset is not a single instrument or effect".to_string()),
+        };
+        let target_voice = match &target {
+            NodeDoc::Instrument { voice, .. } | NodeDoc::Effect { voice, .. } => voice,
+            _ => return Err("the target node is not an instrument or effect".to_string()),
+        };
+        let same_plugin = plugin_identity_matches(target_voice, preset_voice)?;
+        if target.audio_inputs() != preset_node.audio_inputs() {
+            return Err("the preset has a different audio input layout".to_string());
+        }
+
+        if same_plugin {
+            let blob = voice_state(preset_voice).cloned().unwrap_or_default();
+            // An empty state means "plugin defaults"; fall back to the target's
+            // factory snapshot so the node really resets instead of keeping
+            // whatever it was running.
+            let blob = if blob.is_empty() {
+                self.voice_default_state
+                    .get(&doc_id)
+                    .cloned()
+                    .unwrap_or_default()
+            } else {
+                blob
+            };
+            let loaded = match self.node_guard(doc_id) {
+                Some(PluginGuard::Clap(guard)) => guard.load_state(&blob).is_ok(),
+                Some(PluginGuard::Vst3(guard)) => guard.load_state(&blob).is_ok(),
+                _ => false,
+            };
+            if !loaded {
+                return Err("the plug-in rejected the preset state".to_string());
+            }
+            let before = self.begin_edit();
+            self.write_preset_fields(doc_id, preset_node)?;
+            self.refresh_plugin_slider_cache(doc_id);
+            self.commit_edit("Load Preset", before);
+            return Ok(());
+        }
+
+        // Built-in / non-plugin voice: rebuild the processor in place.
+        let engine_id = self
+            .engine_id(doc_id)
+            .ok_or_else(|| "the target node is not installed".to_string())?;
+        let mut node = preset_node.clone();
+        node.set_node_id(doc_id);
+        node.set_track(target.track());
+        let sample_rate = self.engine.info().sample_rate;
+        let spawned = {
+            let mut media = headless::AppMedia(&mut *self);
+            headless::spawn_node(
+                &node,
+                sample_rate,
+                &mut media,
+                headless::SpawnPolicy::Live,
+                None,
+            )
+        };
+        let headless::Spawned {
+            processor,
+            guard,
+            info,
+        } = spawned;
+        let before = self.begin_edit();
+        self.write_preset_fields(doc_id, preset_node)?;
+        if self.engine.replace_node(engine_id, processor).is_none() {
+            self.session.restore(before);
+            return Err("the engine refused the swap (queue full) — try again".to_string());
+        }
+        self.retire_guard(engine_id);
+        // Refresh every node-keyed cache exactly like `install_node` does for
+        // a freshly created node.
+        self.effect_meters.remove(&doc_id);
+        self.voice_default_state.remove(&doc_id);
+        self.voice_params.remove(&doc_id);
+        self.clap_voice_params.remove(&doc_id);
+        self.clap_voice_values.remove(&doc_id);
+        self.vst3_voice_values.remove(&doc_id);
+        self.clap_effect_params.remove(&doc_id);
+        self.clap_effect_values.remove(&doc_id);
+        self.vst3_effect_params.remove(&doc_id);
+        self.vst3_effect_values.remove(&doc_id);
+        if let Some(meter) = info.meter {
+            self.effect_meters.insert(doc_id, meter);
+        }
+        if let Some(state) = info.default_state {
+            self.voice_default_state.insert(doc_id, state);
+        }
+        let is_effect = matches!(node, NodeDoc::Effect { .. });
+        if let Some((params, values)) = info.clap {
+            if is_effect {
+                self.clap_effect_params.insert(doc_id, params);
+                self.clap_effect_values.insert(doc_id, values);
+            } else {
+                self.clap_voice_params.insert(doc_id, params);
+                self.clap_voice_values.insert(doc_id, values);
+            }
+        }
+        if let Some((params, values)) = info.vst3 {
+            if is_effect {
+                self.vst3_effect_params.insert(doc_id, params);
+                self.vst3_effect_values.insert(doc_id, values);
+            } else {
+                self.voice_params.insert(doc_id, params);
+                self.vst3_voice_values.insert(doc_id, values);
+            }
+        }
+        if let Some(guard) = guard {
+            self.voice_guards.push(PluginGuardEntry {
+                node_id: engine_id,
+                track: target.track(),
+                plugin_id: info.label,
+                _guard: guard,
+            });
+        }
+        self.register_track_chain(target.track());
+        self.commit_edit("Load Preset", before);
+        Ok(())
+    }
+
+    /// Writes a preset node's `voice` / `synth` (instrument) or `voice` /
+    /// `params` (effect) into the target, keeping its id and track (D9).
+    fn write_preset_fields(&mut self, doc_id: u64, preset_node: &NodeDoc) -> Result<(), String> {
+        let Some(target) = self.project_mut().graph.node_by_id_mut(doc_id) else {
+            return Err("the target node no longer exists".to_string());
+        };
+        match (target, preset_node) {
+            (
+                NodeDoc::Instrument { voice, synth, .. },
+                NodeDoc::Instrument {
+                    voice: preset_voice,
+                    synth: preset_synth,
+                    ..
+                },
+            ) => {
+                *voice = preset_voice.clone();
+                *synth = *preset_synth;
+            }
+            (
+                NodeDoc::Effect { voice, params, .. },
+                NodeDoc::Effect {
+                    voice: preset_voice,
+                    params: preset_params,
+                    ..
+                },
+            ) => {
+                *voice = preset_voice.clone();
+                *params = preset_params.clone();
+            }
+            _ => return Err("the preset and the target node kinds differ".to_string()),
+        }
+        Ok(())
+    }
+
+    /// Re-seeds a node's slider cache from the live plugin after an in-place
+    /// preset state load, splitting the effect caches from the voice ones.
+    fn refresh_plugin_slider_cache(&mut self, doc_id: u64) {
+        let is_effect = matches!(
+            self.project().graph.node_by_id(doc_id),
+            Some(NodeDoc::Effect { .. })
+        );
+        let values = match self.node_guard(doc_id) {
+            Some(PluginGuard::Clap(guard)) => Some((false, guard.read_param_values())),
+            Some(PluginGuard::Vst3(guard)) => Some((true, guard.read_param_values())),
+            _ => None,
+        };
+        let Some((is_vst3, values)) = values else {
+            return;
+        };
+        if is_vst3 {
+            if is_effect {
+                self.vst3_effect_values.insert(doc_id, values);
+            } else {
+                self.vst3_voice_values.insert(doc_id, values);
+            }
+        } else if is_effect {
+            self.clap_effect_values.insert(doc_id, values);
+        } else {
+            self.clap_voice_values.insert(doc_id, values);
+        }
+    }
+
+    /// Capacity precheck shared by L1 instantiation and M3 cable insertion
+    /// (D10: over-limit fragments are rejected whole, never half installed).
+    fn patch_preset_fits(&mut self, preset: &glitcherz_model::PatchPreset) -> bool {
+        let node_count = self
+            .project()
+            .graph
+            .nodes
+            .len()
+            .saturating_add(preset.nodes.len());
+        let cable_count = self
+            .project()
+            .graph
+            .cables
+            .len()
+            .saturating_add(preset.cables.len());
+        if node_count > MAX_NODES {
+            self.set_error(format!(
+                "Apply preset failed: needs {node_count} nodes (limit {MAX_NODES})"
+            ));
+            return false;
+        }
+        if cable_count > glitcherz_model::MAX_CABLES {
+            self.set_error(format!(
+                "Apply preset failed: needs {cable_count} cables (limit {})",
+                glitcherz_model::MAX_CABLES
+            ));
+            return false;
+        }
+        true
+    }
+
+    /// Builds the normalized cluster copy at `track` (positions rebased to the
+    /// fragment's `(0, 0)` corner).
+    fn patch_preset_copy(
+        &self,
+        preset: &glitcherz_model::PatchPreset,
+        track: usize,
+    ) -> clipboard::NodesCopy {
+        let mut nodes = Vec::with_capacity(preset.nodes.len());
+        let mut bbox_min = egui::Pos2::new(f32::INFINITY, f32::INFINITY);
+        for template in &preset.nodes {
+            let mut node = template.clone();
+            node.set_track(track);
+            let [x, y] = preset
+                .layout
+                .get(&node.node_id())
+                .copied()
+                .unwrap_or([0.0, 0.0]);
+            bbox_min.x = bbox_min.x.min(x);
+            bbox_min.y = bbox_min.y.min(y);
+            nodes.push((node, egui::Pos2::new(x, y)));
+        }
+        if !bbox_min.x.is_finite() || !bbox_min.y.is_finite() {
+            bbox_min = egui::Pos2::ZERO;
+        }
+        clipboard::NodesCopy {
+            nodes,
+            cables: preset.cables.clone(),
+            bbox_min,
+        }
+    }
+
+    /// L1 (D10): instantiates a fragment at `at`.
+    fn instantiate_patch_preset(&mut self, preset: &glitcherz_model::PatchPreset, at: egui::Pos2) {
+        if !self.patch_preset_fits(preset) {
+            return;
+        }
+        let track = self
+            .selected_track
+            .min(self.project().midi_tracks.len().saturating_sub(1));
+        let copy = self.patch_preset_copy(preset, track);
+        let _ = self.insert_node_cluster(copy, at, "Load Preset");
+    }
+
+    /// M3 (spec §5.3): splices a fragment into an existing audio cable:
+    /// `A → B` becomes `A → entry … exit → B`. The fragment's own internal
+    /// cables come from `insert_node_cluster`; only the two boundary edges are
+    /// added here. One undo step for install + splice.
+    ///
+    /// If the entry or exit template node was skipped (missing plug-in), the
+    /// rest of the fragment is kept as an independent cluster — the same
+    /// per-node skip rule as D10 — and the status bar says why.
+    #[allow(clippy::too_many_arguments)]
+    fn insert_patch_preset_in_cable(
+        &mut self,
+        preset: &glitcherz_model::PatchPreset,
+        cable_index: usize,
+        cable: &glitcherz_model::CableDoc,
+        entry: u64,
+        entry_port: u8,
+        exit: u64,
+        at: egui::Pos2,
+    ) {
+        let (from_doc, to, in_port) = match splice_endpoints(cable) {
+            Ok(endpoints) => endpoints,
+            Err(reason) => {
+                self.set_error(format!("Insert preset failed: {reason}"));
+                return;
+            }
+        };
+        if !self.patch_preset_fits(preset) {
+            return;
+        }
+        // A splice removes the old cable and adds two boundary cables, so the
+        // net cable growth is `preset.cables + 1` (D10 capacity, D15).
+        let splice_cables = self
+            .project()
+            .graph
+            .cables
+            .len()
+            .saturating_add(preset.cables.len())
+            .saturating_add(1);
+        if splice_cables > glitcherz_model::MAX_CABLES {
+            self.set_error(format!(
+                "Insert preset failed: needs {splice_cables} cables (limit {})",
+                glitcherz_model::MAX_CABLES
+            ));
+            return;
+        }
+        // The fragment joins the track that owns the cable (same rule as
+        // `insert_node_in_cable`), not necessarily the selected track.
+        let track = self
+            .project()
+            .graph
+            .node_by_id(from_doc)
+            .map_or(self.selected_track, |node| node.track());
+        let copy = self.patch_preset_copy(preset, track);
+        let before = self.begin_edit();
+        self.session.suspend_history();
+        let Some(install) = self.insert_node_cluster(copy, at, "Insert Preset") else {
+            self.session.resume_history();
+            return;
+        };
+        let (Some(&new_entry), Some(&new_exit)) =
+            (install.mapping.get(&entry), install.mapping.get(&exit))
+        else {
+            // Boundary node skipped: keep the surviving fragment (independent),
+            // but there is nothing to splice into.
+            self.session.resume_history();
+            self.commit_edit("Insert Preset", before);
+            self.set_message(
+                "Insert preset: entry/exit node was skipped; fragment added separately".to_string(),
+            );
+            return;
+        };
+        self.delete_cable(cable_index);
+        self.connect_audio(from_doc, PortRef::Node(new_entry), entry_port);
+        self.connect_audio(new_exit, to, in_port);
+        self.session.resume_history();
+        self.commit_edit("Insert Preset", before);
+        self.set_message(format!(
+            "Insert preset: {} node(s) spliced into the cable",
+            install.created.len()
         ));
     }
 
@@ -1836,6 +2664,72 @@ impl GlitcherZApp {
     }
 }
 
+/// Human-readable file name for status messages (full path as fallback).
+fn file_label(path: &Path) -> String {
+    path.file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| path.display().to_string())
+}
+
+/// Whether two plugin voices are the same instrument / effect instance (D9).
+///
+/// `Ok(false)` = neither is a plugin (an in-place processor rebuild is legal);
+/// `Ok(true)` = same plugin identity (a live `load_state` is enough); `Err` =
+/// one side is a plugin the other is not, or the identities differ.
+fn plugin_identity_matches(target: &VoiceSpec, preset: &VoiceSpec) -> Result<bool, String> {
+    match (target, preset) {
+        (
+            VoiceSpec::Clap {
+                path: target_path,
+                plugin_id: target_id,
+                ..
+            },
+            VoiceSpec::Clap {
+                path: preset_path,
+                plugin_id: preset_id,
+                ..
+            },
+        ) => {
+            if target_path == preset_path && target_id == preset_id {
+                Ok(true)
+            } else {
+                Err("the preset belongs to a different CLAP plug-in".to_string())
+            }
+        }
+        (
+            VoiceSpec::Vst3 {
+                path: target_path,
+                class_id: target_id,
+                ..
+            },
+            VoiceSpec::Vst3 {
+                path: preset_path,
+                class_id: preset_id,
+                ..
+            },
+        ) => {
+            if target_path == preset_path && target_id == preset_id {
+                Ok(true)
+            } else {
+                Err("the preset belongs to a different VST3 plug-in".to_string())
+            }
+        }
+        (VoiceSpec::Clap { .. } | VoiceSpec::Vst3 { .. }, _)
+        | (_, VoiceSpec::Clap { .. } | VoiceSpec::Vst3 { .. }) => {
+            Err("the preset and the target use different plug-in identities".to_string())
+        }
+        _ => Ok(false),
+    }
+}
+
+/// Captured plugin state of a voice, when it is a plugin voice.
+fn voice_state(voice: &VoiceSpec) -> Option<&Vec<u8>> {
+    match voice {
+        VoiceSpec::Clap { state, .. } | VoiceSpec::Vst3 { state, .. } => Some(state),
+        _ => None,
+    }
+}
+
 /// I1: the register a keyboard node moves to, clamped to the strip's range.
 ///
 /// `0` is the lowest window (`G0..G2`), `MAX_KEYBOARD_OCTAVE` the highest
@@ -1844,9 +2738,50 @@ pub(crate) fn clamp_keyboard_octave(current: i8, delta: i8) -> i8 {
     (i16::from(current) + i16::from(delta)).clamp(0, i16::from(MAX_KEYBOARD_OCTAVE)) as i8
 }
 
+/// F-055 M4: computes and performs a preset rename in the library. Refuses an
+/// invalid / empty name, a no-op rename and an existing destination.
+fn rename_patch_preset(source: &Path, name: &str) -> Result<PathBuf, String> {
+    let Some(name) = sanitize_preset_name(name) else {
+        return Err("Enter a preset name".to_string());
+    };
+    let parent = source.parent().unwrap_or_else(|| Path::new(""));
+    let destination = parent.join(format!("{name}.{}", glitcherz_model::PATCH_PRESET_EXT));
+    if destination == source {
+        return Ok(destination);
+    }
+    if destination.exists() {
+        return Err(format!("A preset named '{name}' already exists"));
+    }
+    std::fs::rename(source, &destination).map_err(|err| format!("Rename failed: {err}"))?;
+    Ok(destination)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// F-055 M4: a rename refuses existing destinations and invalid names,
+    /// and moves the file on success.
+    #[test]
+    fn preset_rename_refuses_conflicts_and_invalid_names() {
+        let root =
+            std::env::temp_dir().join(format!("glitcherz_preset_rename_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).expect("create temp dir");
+        let source = root.join("Alpha.glzpatch");
+        let other = root.join("Beta.glzpatch");
+        std::fs::write(&source, "x").expect("write source");
+        std::fs::write(&other, "x").expect("write destination");
+
+        assert!(rename_patch_preset(&source, "Beta").is_err());
+        assert!(rename_patch_preset(&source, "   ").is_err());
+
+        let renamed = rename_patch_preset(&source, "Gamma").expect("rename succeeds");
+        assert_eq!(renamed, root.join("Gamma.glzpatch"));
+        assert!(renamed.exists());
+        assert!(!source.exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     /// I1: the register stays inside the strip's range — the lowest window is
     /// `G0..G2`, the highest tops out exactly at MIDI 127.

@@ -12,6 +12,7 @@
 //! — the patch deals with document node_ids + fixed entities and is unaware of engine ids).
 
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 
 use eframe::egui;
 use egui::{Color32, FontId, Pos2, Rect, Sense, Stroke, Vec2};
@@ -825,6 +826,25 @@ pub enum PatchAction {
     DuplicateNodes {
         at: Pos2,
     },
+    /// F-055: save the selected patch nodes and the cables wholly inside the
+    /// selection as a `.glzpatch` file. A file operation, not an edit.
+    SavePatchPreset,
+    /// F-055 M2: apply one entry of the `presets/patch/` library at `at`
+    /// (graph space). Same L0 / L1 rules as the file-dialog load.
+    ApplyPatchPreset {
+        path: PathBuf,
+        at: Pos2,
+    },
+    /// F-055 M4: open the preset-library management modal.
+    ManagePatchPresets {
+        at: Pos2,
+    },
+    /// F-055: load a `.glzpatch` file. A single-node preset applies in place
+    /// when exactly one same-kind node is selected; otherwise the fragment is
+    /// instantiated at `at` (graph space, the right-click position).
+    LoadPatchPreset {
+        at: Pos2,
+    },
     /// Open the plugin picker for `category` (spec `plugin-browser.md` D4/D5,
     /// v3 D16): `None` category = the global `Search Nodes…` entry, whose pick
     /// decides the node category from the entry's own classification. The
@@ -1471,6 +1491,11 @@ pub struct PatchState {
     /// the mouse's keys only, and must not cut a note the user is still
     /// holding on the computer keyboard.
     pub(crate) keyboard_held_keys: std::collections::HashSet<(u64, u8)>,
+    /// F-055 M2: cached `presets/patch/*.glzpatch` listing while the menu is
+    /// open (refreshed when the menu opens or a preset is saved).
+    preset_library: Vec<PatchPresetEntry>,
+    /// Whether [`Self::preset_library`] needs a rescan.
+    pub(crate) preset_library_dirty: bool,
 }
 
 impl Default for PatchState {
@@ -1491,8 +1516,49 @@ impl Default for PatchState {
             rename: None,
             keyboard_held: std::collections::HashSet::new(),
             keyboard_held_keys: std::collections::HashSet::new(),
+            preset_library: Vec::new(),
+            preset_library_dirty: true,
         }
     }
+}
+
+/// One entry of the host-owned patch fragment library (F-055 M2).
+#[derive(Debug, Clone)]
+pub(crate) struct PatchPresetEntry {
+    /// File stem (the preset name).
+    pub(crate) name: String,
+    pub(crate) path: PathBuf,
+    /// Node count when the file parses + validates; `None` = invalid file
+    /// (still listed so the load error can be reported on click).
+    pub(crate) nodes: Option<usize>,
+}
+
+/// Lists `presets/patch/*.glzpatch` sorted by name. Parsing happens only when
+/// the menu / manager opens (the listing is cached in [`PatchState`]), never
+/// per frame.
+pub(crate) fn list_patch_presets_in(root: &Path) -> Vec<PatchPresetEntry> {
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return Vec::new();
+    };
+    let mut presets: Vec<PatchPresetEntry> = entries
+        .flatten()
+        .filter_map(|entry| {
+            let path = entry.path();
+            if !path
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case(glitcherz_model::PATCH_PRESET_EXT))
+            {
+                return None;
+            }
+            let name = path.file_stem()?.to_string_lossy().into_owned();
+            let nodes = glitcherz_model::PatchPreset::load(&path)
+                .ok()
+                .map(|preset| preset.nodes.len());
+            Some(PatchPresetEntry { name, path, nodes })
+        })
+        .collect();
+    presets.sort_by(|a, b| a.name.cmp(&b.name));
+    presets
 }
 
 /// Open add-node menu: where the new node lands and where the popup sits.
@@ -3091,6 +3157,12 @@ impl PatchState {
             .collect()
     }
 
+    /// Indices (into `GraphDoc::cables`) of the selected cables. F-055 M3
+    /// uses this to splice a preset fragment into one selected audio cable.
+    pub(crate) fn selected_cable_indices(&self) -> Vec<usize> {
+        self.selection.cables.clone()
+    }
+
     /// Graph-space position of a document node, if placed.
     pub(crate) fn node_position(&self, node_id: u64) -> Option<Pos2> {
         self.positions.get(&PatchId::Node(node_id)).copied()
@@ -3958,7 +4030,19 @@ pub fn show(ui: &mut egui::Ui, state: &mut PatchState, deps: PatchDeps<'_>) -> V
             pos: sp + Vec2::new(2.0, 2.0),
             fresh: true,
         });
+        // F-055 M2: rescan the preset library whenever the menu opens, so
+        // files added / removed by a file manager show up without a restart.
+        state.preset_library_dirty = true;
     }
+    if state.add_menu.is_some() && state.preset_library_dirty {
+        state.preset_library = list_patch_presets_in(&crate::patch_preset_library_root());
+        state.preset_library_dirty = false;
+    }
+    let preset_entries = if state.add_menu.is_some() {
+        state.preset_library.clone()
+    } else {
+        Vec::new()
+    };
 
     // One flat level (spec D16): every leaf either creates a node directly or
     // opens the picker; egui owns the open/close lifecycle (Escape / click
@@ -3968,7 +4052,23 @@ pub fn show(ui: &mut egui::Ui, state: &mut PatchState, deps: PatchDeps<'_>) -> V
         Add(NodeSource),
         Picker(Option<NodeCategory>),
         Rescan,
+        SavePreset,
+        LoadPreset,
+        PresetFile(PathBuf),
+        ManagePresets,
     }
+    // F-055: a preset save needs a non-empty selection of whitelisted nodes.
+    // Rejected outright rather than filtered: a silently narrower file would
+    // not be what the user selected.
+    let preset_save_ok = {
+        let ids = state.selected_node_ids();
+        !ids.is_empty()
+            && ids.iter().all(|id| {
+                deps.doc
+                    .node_by_id(*id)
+                    .is_some_and(NodeDoc::is_preset_node)
+            })
+    };
     if let Some(menu) = state.add_menu.as_mut() {
         let open_cmd = if std::mem::take(&mut menu.fresh) {
             Some(egui::SetOpenCommand::Bool(true))
@@ -3983,7 +4083,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut PatchState, deps: PatchDeps<'_>) -> V
             .open_memory(open_cmd)
             .show(|ui| {
                 ui.set_min_width(180.0);
-                ui.strong("Add Node");
+                ui.strong("Add Node / Preset");
                 ui.separator();
                 // D5: cross-category jump — the entry's own classification
                 // decides whether an instrument or an effect node is created.
@@ -4058,7 +4158,55 @@ pub fn show(ui: &mut egui::Ui, state: &mut PatchState, deps: PatchDeps<'_>) -> V
                     return Some(AddPick::Add(NodeSource::Feedback));
                 }
                 ui.separator();
-
+                // F-055: host-owned patch preset files. The save entry is
+                // disabled unless every selected node belongs in a fragment.
+                ui.weak("Preset");
+                let save = ui.add_enabled(
+                    preset_save_ok,
+                    egui::Button::new("Save Selection as Preset…"),
+                );
+                let save = if preset_save_ok {
+                    save
+                } else {
+                    save.on_disabled_hover_text(
+                        "Select one or more instrument / effect / MIDI nodes first",
+                    )
+                };
+                if save.clicked() {
+                    return Some(AddPick::SavePreset);
+                }
+                // M2: the library list. Entries show their node count; an
+                // unreadable file is still listed so clicking reports why.
+                let preset_pick = ui
+                    .menu_button("Presets", |ui| {
+                        if preset_entries.is_empty() {
+                            ui.weak("No presets (presets/patch/)");
+                            return None;
+                        }
+                        for entry in &preset_entries {
+                            let label = match entry.nodes {
+                                Some(1) => format!("{} [1 node]", entry.name),
+                                Some(nodes) => format!("{} [{nodes} nodes]", entry.name),
+                                None => format!("{} [invalid]", entry.name),
+                            };
+                            if ui.button(label).clicked() {
+                                ui.close();
+                                return Some(AddPick::PresetFile(entry.path.clone()));
+                            }
+                        }
+                        None
+                    })
+                    .inner;
+                if let Some(pick) = preset_pick {
+                    return pick;
+                }
+                // M4: rename / delete the library files (no undo; file ops).
+                if ui.button("Manage Presets…").clicked() {
+                    return Some(AddPick::ManagePresets);
+                }
+                if ui.button("Load Preset…").clicked() {
+                    return Some(AddPick::LoadPreset);
+                }
                 ui.separator();
                 // U9 E2: full plugin re-scan on demand (the startup scan is
                 // cached, so this is the escape hatch after installing or
@@ -4080,6 +4228,14 @@ pub fn show(ui: &mut egui::Ui, state: &mut PatchState, deps: PatchDeps<'_>) -> V
                     place: PickerPlace::Add { at: menu.at },
                 }),
                 AddPick::Rescan => actions.push(PatchAction::RescanPlugins),
+                AddPick::SavePreset => actions.push(PatchAction::SavePatchPreset),
+                AddPick::LoadPreset => actions.push(PatchAction::LoadPatchPreset { at: menu.at }),
+                AddPick::PresetFile(path) => {
+                    actions.push(PatchAction::ApplyPatchPreset { path, at: menu.at });
+                }
+                AddPick::ManagePresets => {
+                    actions.push(PatchAction::ManagePatchPresets { at: menu.at });
+                }
             }
         }
         // A closed popup (Escape / click outside / pick handled above) clears
@@ -5787,6 +5943,50 @@ mod tests {
     fn default_zoom_is_one_not_zero() {
         let state = PatchState::default();
         assert_eq!(state.zoom, 1.0);
+    }
+
+    /// F-055 M2: the library lists `.glzpatch` files by name, reports each
+    /// fragment's node count, and keeps invalid files clickable-but-marked.
+    #[test]
+    fn patch_preset_library_lists_sorted_entries_with_node_counts() {
+        let root =
+            std::env::temp_dir().join(format!("glitcherz_patch_presets_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).expect("create temp library");
+
+        let lfo = |id: u64| NodeDoc::Lfo {
+            node_id: id,
+            track: 0,
+            params: glitcherz_model::LfoParams::default(),
+        };
+        let single =
+            glitcherz_model::PatchPreset::from_selection(&[(lfo(7), [0.0, 0.0])], &[], None)
+                .expect("single-node preset");
+        single
+            .save(&root.join("Zeta.glzpatch"))
+            .expect("save single");
+        let pair = glitcherz_model::PatchPreset::from_selection(
+            &[(lfo(7), [0.0, 0.0]), (lfo(9), [40.0, 0.0])],
+            &[],
+            None,
+        )
+        .expect("two-node preset");
+        pair.save(&root.join("Alpha.glzpatch")).expect("save pair");
+        std::fs::write(root.join("Broken.glzpatch"), "not ron").expect("write invalid");
+        std::fs::write(root.join("ignored.txt"), "x").expect("write ignored");
+
+        let entries = list_patch_presets_in(&root);
+        assert_eq!(
+            entries
+                .iter()
+                .map(|entry| entry.name.as_str())
+                .collect::<Vec<_>>(),
+            ["Alpha", "Broken", "Zeta"]
+        );
+        assert_eq!(entries[0].nodes, Some(2));
+        assert_eq!(entries[1].nodes, None);
+        assert_eq!(entries[2].nodes, Some(1));
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// Spec `curve-map.md` D5: the node body is the mapping card, so its

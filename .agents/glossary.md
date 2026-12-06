@@ -152,6 +152,10 @@
 | 持久化 | persisted | eframe storage / 文档序列化语境 |
 | 冒烟测试 | smoke test | `--seconds` 自动关窗跑通；需要验声时加 `--autoplay` |
 | 节点画布 | node patch | P5d 的 patch 图视图编辑器（Pure Data 语境，连线图叫 patch） |
+| 预设 | preset | 泛称；具体分插件预设（plugin preset）与图片段预设（patch preset） |
+| 插件预设 | plugin preset | `.glzpreset`：`presets/<plugin-key>/` 下的插件私有 state 原始字节，宿主不解释（F-027 落地） |
+| 图片段预设 | patch preset | `.glzpatch`：`presets/patch/` 下的 RON 片段（节点 + 内部连线 + 相对布局，F-055） |
+| 节点组 | node group | **只**指画布视觉分组 / 将来的可折叠子图容器；不要用它指预设片段 |
 | 钢琴卷帘 | piano roll | 音符片段编辑器 |
 | 键名列 | keyboard column | 卷帘左缘固定宽度的键位条（`KEYS_WIDTH`），C 行标音名；不写 key lane / keyboard strip |
 | 音名 | note name | 科学音高记法，C4 = 60；唯一实现 `model::ops::note_name`，不写 pitch name |

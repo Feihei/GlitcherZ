@@ -1033,6 +1033,12 @@ fn preset_library_root() -> PathBuf {
     PathBuf::from("presets")
 }
 
+/// Root directory of the host-owned patch fragment library (D4). `patch` is
+/// not a legal plugin key, so it never collides with `presets/<plugin-key>/`.
+fn patch_preset_library_root() -> PathBuf {
+    preset_library_root().join("patch")
+}
+
 /// Maps arbitrary text onto a filesystem-safe fragment (length-capped,
 /// separator-stripped).
 fn sanitize_filename_fragment(text: &str, max_chars: usize) -> String {
@@ -1713,6 +1719,36 @@ pub struct BlockingJob {
     run: Box<dyn FnOnce(&mut GlitcherZApp)>,
 }
 
+/// F-055 M2: state of the "save patch preset" naming modal. The fragment is
+/// captured when the menu item is picked, so the modal only names + writes it.
+struct PatchPresetSaveDialog {
+    preset: glitcherz_model::PatchPreset,
+    name: String,
+    error: Option<String>,
+    /// Focus the name field on the next frame.
+    focus: bool,
+    /// A file with this name already exists; the next Save confirms overwrite.
+    confirm_overwrite: bool,
+}
+
+/// F-055 M4: one row of the "manage patch presets" modal.
+struct PatchPresetRename {
+    path: PathBuf,
+    name: String,
+    error: Option<String>,
+}
+
+/// F-055 M4: state of the preset-library management modal (rename / delete /
+/// apply). `at` is the graph position captured when the menu item was picked,
+/// used by Apply for L1 / M3 placement.
+struct PatchPresetManager {
+    at: egui::Pos2,
+    entries: Vec<patch::PatchPresetEntry>,
+    rename: Option<PatchPresetRename>,
+    confirm_delete: Option<PathBuf>,
+    error: Option<String>,
+}
+
 /// Main window app. Owns the [`AudioEngine`]: closing the window drops the engine and stops the
 /// audio stream.
 pub struct GlitcherZApp {
@@ -2048,6 +2084,10 @@ pub struct GlitcherZApp {
     export_sample_rate: u32,
     /// Whether the export also writes one file per track (S3c).
     export_stems: bool,
+    /// F-055 M2: open "save patch preset" naming modal.
+    patch_preset_dialog: Option<PatchPresetSaveDialog>,
+    /// F-055 M4: open preset-library management modal.
+    patch_preset_manager: Option<PatchPresetManager>,
     /// Whether the Undo History panel is open (S1-4). View state only.
     undo_history_open: bool,
     /// Live output setup (S1-5): persisted to `UiState` and re-applied by
@@ -2314,6 +2354,8 @@ impl GlitcherZApp {
             export_bits: export_audio::Bits::Int24,
             export_sample_rate: device_sample_rate,
             export_stems: false,
+            patch_preset_dialog: None,
+            patch_preset_manager: None,
             undo_history_open: false,
             output_config,
             preferences_open: false,
@@ -2624,7 +2666,11 @@ impl eframe::App for GlitcherZApp {
         // cancels); the transport / note shortcuts stay out of the way. The
         // same holds for the plugin popup (U9 E3): it owns ↑↓/Enter/Esc, and
         // for the startup recovery prompt (S3a), which must be answered first.
-        if self.pending_file_action.is_none() && !self.picker.is_open() && self.recovery.is_empty()
+        if self.pending_file_action.is_none()
+            && !self.picker.is_open()
+            && self.recovery.is_empty()
+            && self.patch_preset_dialog.is_none()
+            && self.patch_preset_manager.is_none()
         {
             self.handle_keyboard_input(ui.ctx());
         }
@@ -2919,6 +2965,10 @@ impl eframe::App for GlitcherZApp {
         // U7: the export range modal rides above every panel (the
         // unsaved-changes precedent).
         self.export_dialog(ui.ctx());
+        // F-055 M2: the patch preset naming modal (saving a fragment).
+        self.patch_preset_save_dialog(ui.ctx());
+        // F-055 M4: preset library management (rename / delete / apply).
+        self.patch_preset_manager_dialog(ui.ctx());
 
         // U2: the unsaved-changes modal draws on top of every panel, and an
         // approved close is replayed here (the guard above let it through).

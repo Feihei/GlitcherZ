@@ -48,9 +48,11 @@ use std::path::{Path, PathBuf};
 pub mod file;
 pub mod meter;
 pub mod ops;
+pub mod preset;
 pub mod smf;
 
 pub use meter::{MeterMap, MeterSegment};
+pub use preset::{PATCH_PRESET_EXT, PATCH_PRESET_VERSION, PatchPreset, PresetKind, PresetPorts};
 
 pub use file::{
     AUTOSAVE_SUFFIX, ModelError, PROJECT_VERSION, ProjectFile, autosave_path, load_project,
@@ -5168,6 +5170,69 @@ impl NodeDoc {
             | NodeDoc::CurveMap { node_id, .. }
             | NodeDoc::ChannelStrip { node_id, .. }
             | NodeDoc::Input { node_id, .. } => *node_id = id,
+        }
+    }
+
+    /// Whether this node belongs in a patch preset fragment (F-055 D6):
+    /// sound sources, audio effects and MIDI / control nodes. Mixers,
+    /// keyboards, the live input, audio-track generators, feedback taps and
+    /// the legacy channel strip are integrator / routing objects, not sound
+    /// presets.
+    pub fn is_preset_node(&self) -> bool {
+        matches!(
+            self,
+            NodeDoc::Instrument { .. }
+                | NodeDoc::Effect { .. }
+                | NodeDoc::Arpeggiator { .. }
+                | NodeDoc::Portamento { .. }
+                | NodeDoc::MidiEnvelope { .. }
+                | NodeDoc::Lfo { .. }
+                | NodeDoc::CurveMap { .. }
+        )
+    }
+
+    /// Rewrites the owning track (F-055 D8: presets store `track = 0`, and a
+    /// fragment instantiation moves every node onto the target track). The
+    /// live input node has no owning track, so it is a no-op there.
+    pub fn set_track(&mut self, track: usize) {
+        match self {
+            NodeDoc::Instrument {
+                track: node_track, ..
+            }
+            | NodeDoc::Effect {
+                track: node_track, ..
+            }
+            | NodeDoc::Mixer {
+                track: node_track, ..
+            }
+            | NodeDoc::Feedback {
+                track: node_track, ..
+            }
+            | NodeDoc::Keyboard {
+                track: node_track, ..
+            }
+            | NodeDoc::AudioTrack {
+                track: node_track, ..
+            }
+            | NodeDoc::Arpeggiator {
+                track: node_track, ..
+            }
+            | NodeDoc::Portamento {
+                track: node_track, ..
+            }
+            | NodeDoc::MidiEnvelope {
+                track: node_track, ..
+            }
+            | NodeDoc::Lfo {
+                track: node_track, ..
+            }
+            | NodeDoc::CurveMap {
+                track: node_track, ..
+            }
+            | NodeDoc::ChannelStrip {
+                track: node_track, ..
+            } => *node_track = track,
+            NodeDoc::Input { .. } => {}
         }
     }
 

@@ -37,6 +37,19 @@
 - [x] **Modulator（F-052，2026-11-29 交付）**：Z0 Ring Mod 升级为 Ring/AM 合一的 `Modulator`（`depth` 连续覆盖两端），serde alias `ring_mod` 保旧工程；**不做**五合一综合 modulator 节点（ring/AM 与 FM/phase/vocoder 状态与参数集异构；FM/phase 若做须另立项）——见 `spec/modulator.md`。
 - [x] **Modulator FM/PM（F-053，2026-11-29 交付）**：F-052 排除的 FM / PM 并入 Modulator（`mode` 三档：Ring/AM / FM / PM），物理实现 = 调制延迟线（`ModDelayLine` 复用），FM 用泄漏积分器（τ 250 ms，勘误：取代 DC blocker + 纯积分）；`depth` 跨模式复用为延迟摆幅；mode 0 与 F-052 逐样本一致（零回归）——见 `spec/modulator-fm-pm.md`。
 - [x] **Patch 内联选项按钮（F-054，2026-11-29 交付）**：patch 视图 inline 行的 enum 槽渲染为横向按钮排（mode 三按钮）、bool 槽渲染为 Off/On 按钮，`stereo_link` / `sidechain` 补 inline flag 上节点；点击走既有 `SetInlineParam` 路径（undo 与 Inspector 自动一致）——见 `spec/inline-option-buttons.md`。
+- [x] **Patch 预设（F-055，2026-12-04 已立项，M1–M4 2026-12-06 交付）**：统一图片段格式（`.glzpatch`）：单节点预设原位应用（保留 `node_id` / 连线 / 自动化），多节点链复用 F-040 集群安装；`presets/patch/` 预设库菜单 + 命名保存弹窗 + 管理模态（重命名 / 删除 / 应用 / 覆盖确认）；选中音频线时按边界端口把片段插入线中；不做引擎嵌套组节点——见 `spec/preset.md`（D1–D16）。
+
+## Patch 预设（F-055，2026-12-04 立项）
+
+用户诉求：**乐器和效果都能存成预设，多节点链也作为一个整体**。
+
+Spec：`spec/preset.md`（D1–D16）。
+
+- **起因**：现有预设只有插件乐器的 `.glzpreset`（raw state），内置合成器 / 内置效果 / 效果链都没有；参数只能靠复制节点搬运。
+- **范围**：`PatchPreset` RON 格式（节点 + 内部连线 + 相对布局 + 边界端口）+ 单节点原位应用 + 多节点实例化（复用 F-040 `insert_node_cluster`）+ `presets/patch/` 预设库。
+- **不做**：引擎里的嵌套组节点、内嵌素材、参数 macro、工厂预设。
+- **门禁**：M1 模型往返 + L0 原位（id / 连线 / 自动化不变）+ L1 容量整体拒绝；M2 预设库菜单；全量 fmt + clippy `-D warnings` + test（沙箱外）。
+- **状态**：**M1 / M2 / M3 / M4 已实施**（2026-12-06）。M1：模型 `.glzpatch` 归一化 / 校验 / 往返测试 + 右键菜单文件对话框加载 + L0 原位应用 + L1 实例化，一次 undo。M2：保存改为命名弹窗写入 `presets/patch/`，右键菜单 `Presets ▸` 扫描目录并按 `[N nodes]` 展示、点击复用同一应用路径。M3：选中一根音频线且片段同时带 `ports.audio_in` / `audio_out` 时，安装片段后把原线拆成“上游 → 入口”“出口 → 下游”两段，安装与接线合并为一次 undo；端口缺失回落到 L1。M4：`Manage Presets…` 管理模态（重命名 / 删除 / 应用，非法文件禁用应用），保存同名文件改为覆盖确认。
 
 ## 吸附档位与磁性边界（F-045，2026-11-17 立项）
 

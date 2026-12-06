@@ -15,7 +15,7 @@
 - **录音与 headless I/O**：录音、导出、Preferences、CLI、MCP
 - **框架升级与 gotchas**：依赖版本契约、egui 升级、跨平台构建
 - **系列实施补记与交互打磨**：2026-11-11 自 plan.md 归位的系列记录、I 系列
-- **特性 ID 注册表**：`F-001`–`F-050`（新特性先登记再实现）
+- **特性 ID 注册表**：`F-001`–`F-055`（新特性先登记再实现）
 
 ## 特性 ID 注册表
 
@@ -77,6 +77,7 @@
 | F-052 | Modulator（Ring/AM 合一，depth 连续覆盖） | MIX / ENGINE | `modulator.md` | ✅ |
 | F-053 | Modulator FM/PM 模式（调制延迟线） | MIX / ENGINE | `modulator-fm-pm.md` | ✅ |
 | F-054 | Patch 视图内联选项按钮（enum/bool 槽） | UI / MIX | `inline-option-buttons.md` | |
+| F-055 | Patch 预设（单节点原位应用 + 图片段实例化 + 预设库菜单 + 插入线中 + 管理模态） | PATCH / VOICE / MIX / PROJ / UI | `preset.md` | M1–M4 ✅ |
 
 > 无独立 spec 的历史条目（transport / 文件管理 U2 / U10 / U14 / I 系列 / B2 / W3a–c 等）保留字母别名，不做回溯编号；新特性一律先写 spec 再领号。
 
@@ -195,6 +196,52 @@ spec `.agents/spec/modulator-fm-pm.md`。F-052 排除的 FM / PM 经用户确认
 - **mode 切换在实时线程自检**（F53-D5）：每块头 `advance(SLOT_MODE)`（离散块界吸附），与 `self.mode` 不同则重建延迟线并清零积分器；不改 `set_param`（结构线程不碰 RT 状态）。`swing` 构造期取整整数样本——整数 delay 读出插值分数为零（测试断言 `1e-6` 需要它，f32 的 `2e-3 × 48000 = 96.000004` 会让 parked tap 漏出 1.5e-5 能量）。
 - **UI / CLI / MCP 零改动**：`enumeration` + `inline_row()` 跟随 Saturation mode 先例（inline caption 显枚举名、Inspector ComboBox、`effect_slot` 词汇表自动获得 `mode` 槽）。model 侧 `ModulatorParams.mode`（serde default 0）→ 旧工程（无 mode 字段）与 mode 0 数学逐样本一致（零回归）。
 - **测试**：modulator 20 项（F-052 的 8 项全保留 + FM/PM 12 项：PM 恒定延迟脉冲位置 / FM 静音调制器锁 base / FM 正弦扫频 vs depth=0 基准 / 模式切换双向 reset / 三模式直通与满幅）。跨块断言用「全局输出 + peak 位置」结构——块内 index 与延迟样本数差一个 push-后-read 的偏移，首轮实现就是栽在这里。`fmt` / `clippy -D warnings` / `test --workspace` 全绿。
+
+### F-055 · Patch 预设 M4（2026-12-06）
+
+spec `.agents/spec/preset.md` §6 M4。M4 解除“删除 / 重命名交给文件管理器”的 v1 限制：
+
+- **入口**：Patch 右键菜单 `Manage Presets…`（`PatchAction::ManagePatchPresets { at }`）打开 `PatchPresetManager` 模态；`at` 为菜单打开时的 graph 坐标，供 Apply 使用。
+- **列表**：打开时与每次变更后调用同一个 `patch::list_patch_presets_in` 扫描 `presets/patch/`；行内显示 `[1 node]` / `[N nodes]` / `[invalid]`，非法文件禁用 Apply 并给 hover 原因。
+- **Apply**：关闭模态后走 `apply_patch_preset_at`，与菜单 / 文件对话框完全同一条 L0 / M3 / L1 路径。
+- **Rename**：行内 `TextEdit` + OK/Cancel；`rename_patch_preset` 复用 `sanitize_preset_name`，拒绝空名 / 非法名与已存在目标，成功后在原目录 `fs::rename`，重扫并标记菜单缓存失效。
+- **Delete**：先展示 `Delete '<name>'?` 二次确认，确认后 `fs::remove_file`；失败写入模态顶部错误。
+- **覆盖确认**：`PatchPresetSaveDialog` 新增 `confirm_overwrite`；保存目标已存在时先显示 `'<name>' already exists. Overwrite?`，按钮改为 Overwrite / Cancel，修改名字会取消确认。
+- **性质**：重命名 / 删除是文件操作，不进 undo（D14）；模态打开期间屏蔽全局快捷键。
+- **测试**：`preset_rename_refuses_conflicts_and_invalid_names` 覆盖冲突、空名与成功改名；全量 fmt / clippy / test 通过。
+
+### F-055 · Patch 预设 M3（2026-12-06）
+
+spec `.agents/spec/preset.md` §5.3。M3 让图片段可以直接插进一根已存在的音频线：
+
+- **入口条件**：Patch 画布恰有一根选中的线缆（`PatchState::selected_cable_indices` 返回 1 项），且加载的预设 `ports.audio_in` 与 `ports.audio_out` 都存在，且 `splice_endpoints` 确认是音频线。端口缺失或非音频线 → 回落到 L1 独立实例化（D11 / §5.3）。
+- **流程**（`insert_patch_preset_in_cable`）：容量先整体预检（节点数 + 片段内部线，另加“原线删除、两条边界线新增”的净 +1 线缆）；`insert_node_cluster` 安装片段并返回 `ClusterInstall { mapping, created }` 模板 id → 新 id 映射；删除原线；`上游 → 入口节点(entry_port)`、`出口节点 → 下游(to, in_port)` 两条 `connect_audio`。
+- **undo**：外层 `begin_edit` + `suspend_history` 包住集群安装（其内部 commit 被丢弃）、删线与两条新线，最后只提交一步 `Insert Preset`。
+- **失败**：入口 / 出口模板节点被插件加载失败跳过时，保留其余片段为独立簇（D10 逐节点跳过），不改原线并提示；容量不足整份拒绝。
+- **校验补强**：`PatchPreset::validate` 现在拒绝 `ports.audio_in` 与片段内部电缆落在同一 `(node, in_port)` 的非法文件，避免 M3 接线时静默挤掉内部边。
+- **测试**：模型新增“效果链同时报告 audio_in / audio_out”用例；全量 fmt / clippy / test 通过。
+
+### F-055 · Patch 预设 M2（2026-12-05）
+
+spec `.agents/spec/preset.md` §6。M2 把预设从“任意文件对话框”升级为固定预设库：
+
+- **库目录**：`patch_preset_library_root()` = `presets/patch/`（`patch` 不是合法插件 key，与 `presets/<plugin-key>/` 不冲突，D4）。
+- **列表**：Patch 右键菜单 `Preset` 段新增 `Presets ▸` 子菜单。菜单打开时扫描 `presets/patch/*.glzpatch` 一次并缓存进 `PatchState::preset_library`（不逐帧读盘），按文件名词典序排列；每个条目解析文件得到节点数，显示 `[1 node]` / `[N nodes]`，无法解析 / 校验失败的文件显示 `[invalid]` 但保留可点击（点击时报告具体错误）。
+- **保存**：`Save Selection as Preset…` 不再弹文件对话框，而是先捕获片段（含插件 live state），再打开命名 modal（默认名 `preset`，`sanitize_preset_name` 复用既有文件名安全规则），写入 `presets/patch/<name>.glzpatch`；同名直接覆盖，自动建目录；成功 / 失败都留在状态栏与 modal 内提示。modal 打开时屏蔽全局键盘快捷键，`Enter` 确认。
+- **应用**：点击库条目走 `PatchAction::ApplyPatchPreset { path, at }` → `apply_patch_preset_at`，与 `Load Preset…` 共用同一路径：单节点 + 同类单选 → L0 原位；其余 → L1 在当前右键位置实例化。保留 `Load Preset…` 以支持库外文件。
+- **刷新**：每次菜单打开强制重扫，文件管理器里新增 / 删除 / 重命名立即可见；保存成功后也标记 dirty。
+- **测试**：`patch_preset_library_lists_sorted_entries_with_node_counts` 覆盖排序、节点计数、非法文件与扩展名过滤。
+
+### F-055 · Patch 预设 M1（2026-12-05）
+
+spec `.agents/spec/preset.md`（D1–D16）。M1 交付统一图片段格式与两条应用路径；M2（`presets/patch/` 库菜单）、M3（插入线中）未实施。
+
+- **模型**（`glitcherz-model/src/preset.rs`）：`PatchPreset { version, nodes, cables, layout, ports }`，RON `.glzpatch`，`PATCH_PRESET_VERSION = 1`。`from_selection` 做归一化：模板 id 重写为 `1..=n`、`track = 0`、布局减包围盒左上角、内部连线端点重映射、媒体路径绝对化（Sample / SoundFont / DrumKit slot；插件二进制不动）。边界端口从跨越选择边界的线推导，同方向出现不同端点即置空。`validate` 全量拒绝：版本、空节点、白名单（Instrument / Effect / Arpeggiator / Portamento / MidiEnvelope / Lfo / CurveMap）、id 连续、连线端点存在、Audio 端口越界 / 同端口重复、MIDI / Automation 端口能力、端口引用、节点环。新增 `NodeDoc::is_preset_node` / `set_track`。
+- **保存**（`patch_ops::save_patch_preset`）：先对每个插件节点调用活跃 guard 的 `save_state` 写入克隆，保证文件记录的是当前听到的音色而非工程保存时的旧 blob；随后 rfd 保存对话框（`.glzpatch`，自动补扩展名）。保存是文件操作，不进 undo。
+- **L0 原位**（`apply_single_node_preset`）：仅单节点 Instrument / Effect + 恰好一个同类选中节点。同插件身份（path + `plugin_id` / `class_id`）走 live `load_state` + 滑块缓存刷新；插件身份不同、或一端插件另一端内置一律拒绝。内置 / 非插件按新文档 `spawn_node` 后 `engine.replace_node` 保 id 换装，并同步 guard / meters / 参数缓存 / 工厂默认状态；`node_id`、track、连线与自动化终点不变，一次 undo。预设输入口数与目标不同则拒绝（避免换装后遗留非法 Mod 口）。
+- **L1 实例化**（`instantiate_patch_preset`）：节点 / 连线容量**先整体预检**，超限拒绝且文档不动；随后把模板节点改写为目标 track、构造 `NodesCopy` 交给既有 `insert_node_cluster`（fresh id、内部连线重映射、插件失败逐节点跳过、一次 undo），落点 = 右键处的 graph 坐标。
+- **UI**：Patch 画布右键菜单新增 `Preset` 段：`Save Selection as Preset…`（空选 / 含非白名单节点时禁用并给 hover 原因）与 `Load Preset…`。加载时自动选路径：单节点 + 同类单选 → L0；其余 → L1。状态栏报告保存 / 应用 / 跳过数，失败给可读原因。既有插件 `.glzpreset` 行未改动。
+- **验收**：模型 6 项单测（RON 往返、归一化、边界端口歧义、媒体绝对化、非法文件全拒、MIDI / 控制节点）；`fmt` / `clippy --workspace --all-targets -- -D warnings` / `build --workspace` / `test --workspace` 全绿。
 
 ### F-054 · Patch 视图内联选项按钮（2026-11-29）
 
