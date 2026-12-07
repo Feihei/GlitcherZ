@@ -1,7 +1,7 @@
 # Audio clip 淡入淡出与边界 declick（Audio Clip Fade）
 
 > ID: F-056 · 域: ENGINE / EDIT / UI
-> 状态：实施中（2026-12-07 立项）
+> 状态：已交付（2026-12-07 立项并交付，M1–M2）
 > 关联：`audio-track.md`（同轨叠加 / U6）、`audio-trim.md`（U11 播放窗口）、`control-tracks.md`（曲线自动化的能力边界）
 
 ## 1. 问题

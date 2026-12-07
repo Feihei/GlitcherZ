@@ -117,6 +117,20 @@ pub enum ClipIntent {
     MakeSingleUser { sel: ClipSel },
     /// Toggle the clip's own mute (B2).
     SetMuted { sel: ClipSel, muted: bool },
+    /// Set the audio clip's own gain (F-056). `gesture_done` closes the
+    /// merged undo step when the drag stops.
+    SetAudioGain {
+        sel: ClipSel,
+        gain: f32,
+        gesture_done: bool,
+    },
+    /// Set both audio fades in seconds (F-056), same gesture protocol.
+    SetAudioFade {
+        sel: ClipSel,
+        fade_in_s: f64,
+        fade_out_s: f64,
+        gesture_done: bool,
+    },
     /// Drop pool entries nothing points at.
     Purge,
 }
@@ -152,6 +166,10 @@ impl DataInfo {
 pub struct AudioInfo {
     pub path: String,
     pub source_len_secs: f64,
+    /// Clip trim (linear, 0..=2) and the two fades in seconds (F-056).
+    pub gain: f32,
+    pub fade_in_s: f64,
+    pub fade_out_s: f64,
 }
 
 /// The active clip, resolved into owned display data for one frame.
@@ -306,6 +324,9 @@ pub fn active_clip(
                 audio: Some(AudioInfo {
                     path: clip.path.clone(),
                     source_len_secs: clip.source_len,
+                    gain: clip.gain,
+                    fade_in_s: clip.fade_in_s,
+                    fade_out_s: clip.fade_out_s,
                 }),
             })
         }
@@ -575,6 +596,63 @@ fn properties(
         row(ui, "Source", |ui| {
             ui.weak(format!("{:.2} s", audio.source_len_secs));
         });
+        // F-056: clip trim and fades. The same values the timeline's corner
+        // handles drag; typing here is the precise path.
+        row(ui, "Gain", |ui| {
+            let mut gain = audio.gain;
+            let response = ui.add_sized(
+                [ui.available_width(), ROW_H],
+                egui::DragValue::new(&mut gain)
+                    .speed(0.01)
+                    .range(0.0..=2.0)
+                    .max_decimals(2),
+            );
+            if response.changed() {
+                intent = Some(ClipIntent::SetAudioGain {
+                    sel: active.sel,
+                    gain,
+                    gesture_done: !response.dragged(),
+                });
+            }
+        });
+        let mut fade_in_s = audio.fade_in_s;
+        let mut fade_out_s = audio.fade_out_s;
+        let mut fade_done: Option<bool> = None;
+        let span = audio.source_len_secs.max(0.0);
+        row(ui, "Fade in", |ui| {
+            let response = ui.add_sized(
+                [ui.available_width(), ROW_H],
+                egui::DragValue::new(&mut fade_in_s)
+                    .speed(0.002)
+                    .range(0.0..=span)
+                    .max_decimals(3)
+                    .suffix(" s"),
+            );
+            if response.changed() {
+                fade_done = Some(!response.dragged());
+            }
+        });
+        row(ui, "Fade out", |ui| {
+            let response = ui.add_sized(
+                [ui.available_width(), ROW_H],
+                egui::DragValue::new(&mut fade_out_s)
+                    .speed(0.002)
+                    .range(0.0..=span)
+                    .max_decimals(3)
+                    .suffix(" s"),
+            );
+            if response.changed() {
+                fade_done = Some(!response.dragged());
+            }
+        });
+        if let Some(gesture_done) = fade_done {
+            intent = Some(ClipIntent::SetAudioFade {
+                sel: active.sel,
+                fade_in_s,
+                fade_out_s,
+                gesture_done,
+            });
+        }
     }
     intent
 }

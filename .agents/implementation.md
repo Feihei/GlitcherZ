@@ -78,7 +78,7 @@
 | F-053 | Modulator FM/PM 模式（调制延迟线） | MIX / ENGINE | `modulator-fm-pm.md` | ✅ |
 | F-054 | Patch 视图内联选项按钮（enum/bool 槽） | UI / MIX | `inline-option-buttons.md` | |
 | F-055 | Patch 预设（单节点原位应用 + 图片段实例化 + 预设库菜单 + 插入线中 + 管理模态） | PATCH / VOICE / MIX / PROJ / UI | `preset.md` | M1–M4 ✅ |
-| F-056 | Audio clip 淡入淡出与边界 declick（clip 字段 + 手柄 + 面板） | ENGINE / EDIT / UI | `audio-fade.md` | |
+| F-056 | Audio clip 淡入淡出与边界 declick（clip 字段 + 手柄 + 面板） | ENGINE / EDIT / UI | `audio-fade.md` | ✅ |
 
 > 无独立 spec 的历史条目（transport / 文件管理 U2 / U10 / U14 / I 系列 / B2 / W3a–c 等）保留字母别名，不做回溯编号；新特性一律先写 spec 再领号。
 
@@ -1925,3 +1925,13 @@ plan.md 此后只保留未完成项与活跃系列；下列系列的实施记录
 - **CLI / MCP**：`--trust-project` 贯穿 GUI 启动、`--render`、batch `--wav` 与 MCP 启动；MCP `Server.trust_project` 固定在启动参数里，`project_info` 返回 `external_refs` / `trusted`，`render_wav` 用它构造 `RenderOptions`。
 - **测试**：`trust_gate_allows_only_internal_paths_by_default`（相对 / 内部 / 外部 / 授权四态）、`trust_gate_blocks_every_external_loader`（样本 / SF2 / 波表 / 音频 clip 全部先拒绝且报 `Blocked`）、`trust_project_is_opt_in`（CLI 解析）。
 - **门禁**：`cargo fmt --all` / `cargo clippy --workspace --all-targets -D warnings` 干净；`cargo test --workspace` = 1505 passed / 0 failed（沙箱外）。
+
+#### Audio clip 淡入淡出与边界 declick（F-056，2026-12-07 交付）
+
+- **为什么不是曲线**：`AudioTrackProcessor::set_param` 恒 `false`（音频轨节点无参数槽），`AutoParam::TrackGain` 落 `ParamId::MixerGain(ch)`；自动化又只在块起点 `evaluate_automation(position_before)` 采样一次。因此曲线只能做「整轨、块对齐」的音量包络，做不了单 clip fade，也做不出无爆音边界。spec §2 有完整对照表；`spec/audio-trim.md` 的「不做 fade」边界同步改指向 F-056。
+- **M1 declick**：`DECLICK_S = 0.002`（`realtime/audio_track.rs`），`render_clip` 对窗口首尾各做线性斜坡；倒数在样本循环外算好。旧工程打开即在首尾 2 ms 有差异——这是修复目标（硬切非零样本就是 click）；既有逐样本断言改为把斜坡因数除出去，而不是放宽误差。
+- **M2a 数据与 RT**：`AudioClip.fade_in_s` / `fade_out_s`（`serde(default)` + 零值 `skip_serializing_if = "is_zero_f64"`，旧文件与旧工程的序列化字节不变，`PROJECT_VERSION` 不动）；`Project::validate` 拒非有限 / 负值，允许超过窗口（两斜坡相乘成三角）。`RtAudioClip` 原样携带，`render_clip` 用 `max(fade, DECLICK_S)` 折叠 declick；外部构造的非有限值回落 declick 而不是污染缓冲。
+- **M2b 手柄**：`Placement::fades()` 默认 `(0, 0)`，只有 `AudioClip` 覆盖；`lane_row` 在音频行的顶部 8 px（`FADE_BAND`）优先判淡变（零淡变的手柄正好落在角上，否则会被边缘裁剪抢走），窄片段（< 3 × `EDGE_GRAB`）只留边缘。`Drag::Fade` → `TimelineAction::SetClipFade` → `timeline_set_clip_fade`：逐帧 `commit_param_edit` 合并（key `clip-fade:track:clip`），`EndClipFadeEdit` 收尾，`sync_clip_row` 让拖动时就能听到。
+- **M2c 面板**：`Clip` 面板的 audio 段新增 `Gain` / `Fade in` / `Fade out`（`DragValue`，fade 上限 = 窗口长度，`gesture_done = !response.dragged()` 关闭合并步）。`gain` 字段自 U6 起就有、一直没 UI，这次一并暴露。
+- **测试**：引擎 `declick_suppresses_the_head_step` / `..._tail_step` / `declick_does_not_touch_a_mid_window_block`、`fade_in_is_linear_in_seconds` / `fade_out_is_linear_to_the_window_end`、`fades_longer_than_the_window_meet_in_a_triangle`、`non_finite_fades_fall_back_to_the_declick`；模型 RON 往返（零值不落盘）+ validate 三态；时间轴 `fades_are_audio_only`。
+- **门禁**：`cargo fmt --all` / `cargo clippy --workspace --all-targets -D warnings` 干净；`cargo test --workspace` = 1513 passed / 0 failed（沙箱外；期间一次 `LNK1104` 为链接器偶发占用，单跑即通过）。

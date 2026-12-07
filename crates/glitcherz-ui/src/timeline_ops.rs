@@ -211,6 +211,17 @@ impl GlitcherZApp {
             Some(clip_panel::ClipIntent::SetMuted { sel, muted }) => {
                 self.timeline_set_clip_muted(vec![sel], muted)
             }
+            Some(clip_panel::ClipIntent::SetAudioGain {
+                sel,
+                gain,
+                gesture_done,
+            }) => self.clip_panel_set_gain(sel, gain, gesture_done),
+            Some(clip_panel::ClipIntent::SetAudioFade {
+                sel,
+                fade_in_s,
+                fade_out_s,
+                gesture_done,
+            }) => self.set_clip_fade(sel, fade_in_s, fade_out_s, gesture_done),
             Some(clip_panel::ClipIntent::Purge) => self.purge_unused_data(),
             None => {}
         }
@@ -983,7 +994,24 @@ impl GlitcherZApp {
         fade_in_s: f64,
         fade_out_s: f64,
     ) {
-        if lane != timeline::TimelineLane::Audio {
+        self.set_clip_fade(
+            timeline::ClipSel { lane, track, clip },
+            fade_in_s,
+            fade_out_s,
+            false,
+        );
+    }
+
+    /// Shared by the timeline handles and the clip panel: clamp both fades to
+    /// the window, merge the frames into one undo step, re-send the track.
+    fn set_clip_fade(
+        &mut self,
+        sel: timeline::ClipSel,
+        fade_in_s: f64,
+        fade_out_s: f64,
+        gesture_done: bool,
+    ) {
+        if sel.lane != timeline::TimelineLane::Audio {
             return;
         }
         let before = self.begin_param_edit();
@@ -991,8 +1019,8 @@ impl GlitcherZApp {
         if let Some(target) = self
             .project_mut()
             .audio_tracks
-            .get_mut(track)
-            .and_then(|track| track.clips.get_mut(clip))
+            .get_mut(sel.track)
+            .and_then(|track| track.clips.get_mut(sel.clip))
         {
             // The window is the clamp: a fade may cover the clip, not pass it.
             let span = target.source_len.max(0.0);
@@ -1013,8 +1041,52 @@ impl GlitcherZApp {
             }
         }
         if changed {
-            self.commit_param_edit("Clip Fade", before, &format!("clip-fade:{track}:{clip}"));
-            self.sync_clip_row(lane, track);
+            self.commit_param_edit(
+                "Clip Fade",
+                before,
+                &format!("clip-fade:{}:{}", sel.track, sel.clip),
+            );
+            self.sync_clip_row(sel.lane, sel.track);
+        }
+        if gesture_done {
+            self.end_param_edit();
+        }
+    }
+
+    /// F-056: the audio clip's own trim from the clip panel (0..=2). Same
+    /// merge protocol as the fades: one drag, one undo step.
+    fn clip_panel_set_gain(&mut self, sel: timeline::ClipSel, gain: f32, gesture_done: bool) {
+        if sel.lane != timeline::TimelineLane::Audio {
+            return;
+        }
+        let before = self.begin_param_edit();
+        let mut changed = false;
+        if let Some(target) = self
+            .project_mut()
+            .audio_tracks
+            .get_mut(sel.track)
+            .and_then(|track| track.clips.get_mut(sel.clip))
+        {
+            let gain = if gain.is_finite() {
+                gain.clamp(0.0, 2.0)
+            } else {
+                1.0
+            };
+            if target.gain != gain {
+                target.gain = gain;
+                changed = true;
+            }
+        }
+        if changed {
+            self.commit_param_edit(
+                "Clip Gain",
+                before,
+                &format!("clip-gain:{}:{}", sel.track, sel.clip),
+            );
+            self.sync_clip_row(sel.lane, sel.track);
+        }
+        if gesture_done {
+            self.end_param_edit();
         }
     }
 

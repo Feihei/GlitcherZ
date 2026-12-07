@@ -342,7 +342,7 @@ Spec：`spec/audio-fade.md`（D1–D10 + 验收）。
 - **结论：曲线不行**。`AudioTrackProcessor::set_param` 返回 `false`——音频轨节点没有参数槽，`TrackGain` 曲线实际落在混音通道推子上，即**整轨**而非单个 clip；自动化又只在每块起点采样一次，与 clip 边界不对齐，做不出 declick。同轨两个 clip 共用一条曲线、移动/裁剪后曲线失配、一次拖拽造 control 轨 + 电缆，都是曲线路线的固有成本。「生成曲线的快捷方式」继承全部缺陷，不做。
 - **范围**：**M1** `render_clip` 无条件 2 ms 边界微淡（修复爆音，零文档/UI 改动）→ **M2** `fade_in_s` / `fade_out_s` 字段 + 时间轴顶部两角手柄 + clip 面板 `Gain` / `Fade in` / `Fade out`。
 - **不做**：等功率 / 自定义 fade 形状、fade ↔ automation 互转、自动 crossfade 配平、MIDI/control clip fade、`PROJECT_VERSION` bump。
-- **状态**：实施中。
+- **状态**：已交付（2026-12-07），M1 / M2a / M2b / M2c 分四个 commit；实施要点见 `implementation.md` F-056。
 
 ## 历史系列索引
 
