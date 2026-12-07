@@ -1202,7 +1202,8 @@ pub fn render_doc_to_wav_with(
             window.0, window.1
         ));
     }
-    let format = export_audio::WavFormat {
+    let format = export_audio::ExportFormat {
+        container: export_audio::Container::Wav,
         sample_rate: options.sample_rate,
         bits: options.bits,
     };
@@ -1901,7 +1902,8 @@ mod tests {
 
         let loaded = glitcherz_model::file::load_project(&input).expect("load project");
         let window = (0.0, 1920.0);
-        let format = export_audio::WavFormat {
+        let format = export_audio::ExportFormat {
+            container: export_audio::Container::Wav,
             sample_rate: options.sample_rate,
             bits: options.bits,
         };

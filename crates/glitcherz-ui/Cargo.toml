@@ -47,6 +47,12 @@ thiserror = { workspace = true }
 # Offline wav export (U7, spec `.agents/spec/export-audio.md`): writing the
 # 16-bit PCM render — same crate the engine's sample loader decodes with.
 hound = { workspace = true }
+# F-059: streaming FLAC encoding for the lossless export option.
+flacenc = { workspace = true }
+
+[dev-dependencies]
+# F-059: decode the exported FLAC back for byte/sample-exact roundtrip tests.
+claxon = { workspace = true }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { workspace = true, features = [

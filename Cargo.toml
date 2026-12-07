@@ -83,6 +83,11 @@ rustysynth-ext = { path = ".vendor/rustysynth-ext", features = ["sf3"] }
 # wav 解码（U5 采样播放器 / U6 audio track 共用；纯 Rust 零 unsafe，
 # 解码只在控制线程 sample 模块，RT 路径不 touch）
 hound = "3.5"
+# FLAC 编码（F-059 无损导出；纯 Rust、Apache-2.0、无 FFI/unsafe）。
+# 默认 feature 会拉多线程编码与日志，导出在控制线程单线程完成，故全部关闭。
+flacenc = { version = "0.5.1", default-features = false }
+# FLAC 解码（F-059 测试用：roundtrip 校验，不进入发布路径）
+claxon = "0.4.3"
 # Compressed audio decoding (X series, spec .agents/spec/audio-decoding.md).
 # Pure Rust, decode-only, MPL-2.0. Default features pull SIMD/rustfft and
 # metadata readers we do not need, so codecs and containers are explicit.

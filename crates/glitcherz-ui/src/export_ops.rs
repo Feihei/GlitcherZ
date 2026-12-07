@@ -15,7 +15,7 @@ impl GlitcherZApp {
     pub(crate) fn start_export(
         &mut self,
         range: export_audio::ExportRange,
-        format: export_audio::WavFormat,
+        format: export_audio::ExportFormat,
         passes: Vec<export_audio::ExportPass>,
     ) -> Option<export_audio::ExportJob> {
         let Some(window) = range.window(self.project()) else {
@@ -41,7 +41,7 @@ impl GlitcherZApp {
         ) {
             Ok(job) => Some(job),
             Err(err) => {
-                self.set_message(format!("Export failed to create the wav: {err}"));
+                self.set_message(format!("Export failed to create the file: {err}"));
                 None
             }
         }
@@ -348,7 +348,8 @@ impl GlitcherZApp {
         }
         if start {
             let range = self.export_range_choice;
-            let format = export_audio::WavFormat {
+            let format = export_audio::ExportFormat {
+                container: export_audio::Container::Wav,
                 sample_rate: self.export_sample_rate,
                 bits: self.export_bits,
             };

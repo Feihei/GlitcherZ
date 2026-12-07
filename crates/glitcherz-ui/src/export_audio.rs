@@ -22,14 +22,22 @@
 //! file's head.
 
 use std::collections::HashMap;
-use std::io::BufWriter;
+use std::io::{BufWriter, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
+use flacenc::bitsink::ByteSink;
+use flacenc::component::{BitRepr, Stream};
+use flacenc::error::{OutputError, Verify};
+use flacenc::source::{Fill, FrameBuf};
 use glitcherz_engine::AudioEngine;
 use glitcherz_engine::realtime::{EngineCommand, SequencerCommand};
 use glitcherz_model::Project;
 
 use crate::PluginGuard;
+
+/// Frames per FLAC block (D6). 4096 is the encoder's default and balances
+/// compression against the per-frame budget the UI thread pays while pumping.
+const FLAC_BLOCK_FRAMES: usize = 4096;
 
 /// Blocks rendered per UI frame (~90 ms of audio at 48 kHz / 128 frames —
 /// smooth progress, well under one frame budget even on slow machines).
@@ -131,22 +139,96 @@ impl Bits {
     }
 }
 
-/// What the file says it is.
+/// File container (F-059 D1). The container is explicit — it is never derived
+/// from [`Bits`] — because the dialog picks it and the headless paths read it
+/// from the output extension.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct WavFormat {
+pub enum Container {
+    Wav,
+    Flac,
+}
+
+impl Container {
+    /// Lowercase file extension, without the dot.
+    pub fn extension(self) -> &'static str {
+        match self {
+            Container::Wav => "wav",
+            Container::Flac => "flac",
+        }
+    }
+
+    /// Menu label.
+    pub fn label(self) -> &'static str {
+        match self {
+            Container::Wav => "WAV",
+            Container::Flac => "FLAC",
+        }
+    }
+
+    /// Resolves the container from a path's extension, case-insensitively.
+    pub fn from_path(path: &Path) -> Result<Self, ExportError> {
+        match path
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .map(str::to_ascii_lowercase)
+            .as_deref()
+        {
+            Some("wav") => Ok(Container::Wav),
+            Some("flac") => Ok(Container::Flac),
+            Some(other) => Err(ExportError::UnsupportedExtension(other.to_string())),
+            None => Err(ExportError::MissingExtension(path.display().to_string())),
+        }
+    }
+
+    /// Bit depths this container can carry. FLAC has no float sample format
+    /// (D3), so 32-bit float stays WAV-only.
+    pub fn bits(self) -> &'static [Bits] {
+        match self {
+            Container::Wav => &Bits::ALL,
+            Container::Flac => &[Bits::Int16, Bits::Int24],
+        }
+    }
+}
+
+/// What the file is: container plus sample rate and depth.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ExportFormat {
+    pub container: Container,
     pub sample_rate: u32,
     pub bits: Bits,
 }
 
-impl WavFormat {
-    /// Defaults for a device running at `sample_rate`: 24-bit, since that is
-    /// what a mix gets delivered in.
+impl ExportFormat {
+    /// Defaults for a device running at `sample_rate`: WAV, 24-bit, since that
+    /// is what a mix gets delivered in.
     pub fn new(sample_rate: u32) -> Self {
         Self {
+            container: Container::Wav,
             sample_rate: sample_rate.max(1),
             bits: Bits::Int24,
         }
     }
+}
+
+/// Everything that can go wrong opening or writing an export file (F-059 D11).
+#[derive(Debug, thiserror::Error)]
+pub enum ExportError {
+    #[error("io error: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("wav error: {0}")]
+    Wav(#[from] hound::Error),
+    #[error("flac configuration: {0}")]
+    FlacConfig(#[from] flacenc::error::VerifyError),
+    #[error("flac encoding: {0}")]
+    FlacEncode(#[from] flacenc::error::EncodeError),
+    #[error("flac bitstream: {0}")]
+    FlacBitstream(#[from] OutputError<ByteSink>),
+    #[error("unsupported output extension `{0}` (use .wav or .flac)")]
+    UnsupportedExtension(String),
+    #[error("output path `{0}` has no extension (use .wav or .flac)")]
+    MissingExtension(String),
+    #[error("{0}")]
+    Unsupported(String),
 }
 
 /// Sample rate choices offered by the dialog. The device rate is always
@@ -196,15 +278,21 @@ impl ExportPass {
     }
 }
 
-/// `parent/stem_suffix.wav` next to `mix` — the stem files land beside the
-/// mix, never in a different directory than the one the user picked.
+/// `parent/stem_suffix.<ext>` next to `mix` — the stem files land beside the
+/// mix, never in a different directory than the one the user picked, and they
+/// share its container extension (D8).
 pub fn stem_path(mix: &Path, suffix: &str) -> PathBuf {
     let stem = mix
         .file_stem()
         .map(|stem| stem.to_string_lossy().into_owned())
         .filter(|stem| !stem.is_empty())
         .unwrap_or_else(|| "Untitled".to_string());
-    let name = format!("{stem}_{}.wav", sanitize_file_part(suffix));
+    let ext = mix
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .filter(|ext| !ext.is_empty())
+        .unwrap_or("wav");
+    let name = format!("{stem}_{}.{ext}", sanitize_file_part(suffix));
     mix.with_file_name(name)
 }
 
@@ -290,10 +378,10 @@ pub struct ExportJob {
     /// Doc node id → engine node id of the assembled graph (S3c: stem passes
     /// re-address the audio clip tables through it).
     pub(crate) node_map: HashMap<u64, u64>,
-    writer: Option<hound::WavWriter<BufWriter<std::fs::File>>>,
+    writer: Option<ExportSink>,
     /// One interleaved stereo block.
     block: Vec<f32>,
-    format: WavFormat,
+    format: ExportFormat,
     window: (f64, f64),
     passes: Vec<ExportPass>,
     index: usize,
@@ -306,6 +394,8 @@ pub struct ExportJob {
     finishing: bool,
     /// Set by the Cancel button; the next pump drops the job.
     pub cancelled: bool,
+    /// Interleaved stereo frames written across every pass (`RenderReport`).
+    written: u64,
     /// Files completed so far.
     outputs: Vec<PathBuf>,
 }
@@ -321,10 +411,10 @@ impl ExportJob {
         engine: AudioEngine,
         guards: Vec<PluginGuard>,
         node_map: HashMap<u64, u64>,
-        format: WavFormat,
+        format: ExportFormat,
         window: (f64, f64),
         passes: Vec<ExportPass>,
-    ) -> hound::Result<Self> {
+    ) -> Result<Self, ExportError> {
         let writer = match passes.first() {
             Some(pass) => Some(open_writer(pass, format)?),
             None => None,
@@ -343,6 +433,7 @@ impl ExportJob {
             flush_left: 0,
             finishing: false,
             cancelled: false,
+            written: 0,
             outputs: Vec::new(),
         })
     }
@@ -372,8 +463,13 @@ impl ExportJob {
     }
 
     /// The format the files are written in.
-    pub fn format(&self) -> WavFormat {
+    pub fn format(&self) -> ExportFormat {
         self.format
+    }
+
+    /// Interleaved stereo frames written across every pass.
+    pub fn frames(&self) -> u64 {
+        self.written
     }
 
     /// Render progress in `0..=1` across **all** passes (ticks inside the
@@ -454,7 +550,7 @@ impl ExportJob {
         self.writer.is_some() && !self.engine.is_playing() && self.tail_left == 0
     }
 
-    /// Finalizes the current pass's wav file and records it.
+    /// Finalizes the current pass's file and records it.
     fn close_pass(&mut self) -> bool {
         let Some(writer) = self.writer.take() else {
             return true;
@@ -502,40 +598,10 @@ impl ExportJob {
         let Some(writer) = self.writer.as_mut() else {
             return false;
         };
-        match self.format.bits {
-            Bits::Int16 => {
-                for &sample in &self.block {
-                    let sample = finite_or_silence(sample);
-                    if writer
-                        .write_sample((sample * f32::from(i16::MAX)) as i16)
-                        .is_err()
-                    {
-                        return false;
-                    }
-                }
-            }
-            Bits::Int24 => {
-                // hound writes three bytes for a 24-bit spec; the value is
-                // carried in an i32 scaled to 24-bit full scale.
-                const FULL_SCALE: f32 = 8_388_607.0;
-                for &sample in &self.block {
-                    let sample = finite_or_silence(sample);
-                    if writer.write_sample((sample * FULL_SCALE) as i32).is_err() {
-                        return false;
-                    }
-                }
-            }
-            Bits::Float32 => {
-                for &sample in &self.block {
-                    // Floats keep the engine's own overshoot: only NaN/Inf are
-                    // replaced, everything else is written as computed.
-                    let sample = if sample.is_finite() { sample } else { 0.0 };
-                    if writer.write_sample(sample).is_err() {
-                        return false;
-                    }
-                }
-            }
+        if writer.write_block(&self.block, self.format.bits).is_err() {
+            return false;
         }
+        self.written += (self.block.len() / 2) as u64;
         true
     }
 }
@@ -550,11 +616,188 @@ fn finite_or_silence(sample: f32) -> f32 {
     }
 }
 
-fn open_writer(
-    pass: &ExportPass,
-    format: WavFormat,
-) -> hound::Result<hound::WavWriter<BufWriter<std::fs::File>>> {
-    hound::WavWriter::create(&pass.path, format.bits.wav_spec(format.sample_rate))
+/// Quantizes one sample to the integer scale of `bits` (16 / 24). The 16-bit
+/// scale matches the WAV path sample for sample (F-059 §4).
+fn integer_sample(sample: f32, bits: Bits) -> i32 {
+    match bits {
+        Bits::Int16 => i32::from((finite_or_silence(sample) * f32::from(i16::MAX)) as i16),
+        // hound carries 24-bit values in an i32 scaled to 24-bit full scale;
+        // FLAC stores the same integer directly.
+        Bits::Int24 => (finite_or_silence(sample) * 8_388_607.0) as i32,
+        Bits::Float32 => 0,
+    }
+}
+
+/// The file writer, one variant per container (D7). A concrete enum keeps
+/// `finalize` consuming without a `Box<Self>` trait object.
+//
+// One sink per export, never in a hot loop: boxing the larger FLAC variant
+// would allocate for no benefit.
+#[allow(
+    clippy::large_enum_variant,
+    reason = "one writer per export; boxing would only add an allocation"
+)]
+enum ExportSink {
+    Wav(hound::WavWriter<BufWriter<std::fs::File>>),
+    Flac(FlacSink),
+}
+
+impl ExportSink {
+    fn create(pass: &ExportPass, format: ExportFormat) -> Result<Self, ExportError> {
+        match format.container {
+            Container::Wav => Ok(Self::Wav(hound::WavWriter::create(
+                &pass.path,
+                format.bits.wav_spec(format.sample_rate),
+            )?)),
+            Container::Flac => Ok(Self::Flac(FlacSink::create(&pass.path, format)?)),
+        }
+    }
+
+    fn write_block(&mut self, block: &[f32], bits: Bits) -> Result<(), ExportError> {
+        match self {
+            Self::Wav(writer) => write_wav_block(writer, block, bits),
+            Self::Flac(sink) => sink.write_block(block, bits),
+        }
+    }
+
+    fn finalize(self) -> Result<(), ExportError> {
+        match self {
+            Self::Wav(writer) => writer.finalize().map_err(ExportError::from),
+            Self::Flac(sink) => sink.finalize(),
+        }
+    }
+}
+
+/// Writes one block to a WAV file with the historical per-sample encoding.
+fn write_wav_block(
+    writer: &mut hound::WavWriter<BufWriter<std::fs::File>>,
+    block: &[f32],
+    bits: Bits,
+) -> Result<(), ExportError> {
+    match bits {
+        Bits::Int16 => {
+            for &sample in block {
+                writer.write_sample(integer_sample(sample, Bits::Int16) as i16)?;
+            }
+        }
+        Bits::Int24 => {
+            for &sample in block {
+                writer.write_sample(integer_sample(sample, Bits::Int24))?;
+            }
+        }
+        Bits::Float32 => {
+            for &sample in block {
+                // Floats keep the engine's own overshoot: only NaN/Inf are
+                // replaced, everything else is written as computed.
+                let sample = if sample.is_finite() { sample } else { 0.0 };
+                writer.write_sample(sample)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Streaming FLAC writer (D4/D5). Samples are accumulated into one block at a
+/// time and written as a FLAC frame as soon as it fills; the STREAMINFO header
+/// is patched with the real total at finalize. No whole-song buffer.
+struct FlacSink {
+    file: std::fs::File,
+    config: flacenc::error::Verified<flacenc::config::Encoder>,
+    stream: Stream,
+    framebuf: FrameBuf,
+    /// Interleaved pending samples, at most one block's worth plus the block
+    /// handed to [`FlacSink::write_block`].
+    pending: Vec<i32>,
+    /// Reused bitstream buffer for one frame / the header.
+    sink: ByteSink,
+    frame_no: usize,
+    bits: Bits,
+}
+
+impl FlacSink {
+    fn create(path: &Path, format: ExportFormat) -> Result<Self, ExportError> {
+        let flac_bits = match format.bits {
+            Bits::Int16 => 16usize,
+            Bits::Int24 => 24usize,
+            Bits::Float32 => {
+                return Err(ExportError::Unsupported(
+                    "FLAC supports 16-bit and 24-bit integer samples, not 32-bit float".to_string(),
+                ));
+            }
+        };
+        let mut config = flacenc::config::Encoder::default();
+        config.block_size = FLAC_BLOCK_FRAMES;
+        config.multithread = false;
+        let config = config.into_verified().map_err(|(_, err)| err)?;
+        let stream = Stream::new(format.sample_rate as usize, 2, flac_bits)?;
+        let mut file = std::fs::File::create(path)?;
+        let mut sink = ByteSink::new();
+        stream.write(&mut sink)?;
+        file.write_all(sink.as_slice())?;
+        Ok(Self {
+            file,
+            config,
+            stream,
+            framebuf: FrameBuf::with_size(2, FLAC_BLOCK_FRAMES)?,
+            pending: Vec::with_capacity(FLAC_BLOCK_FRAMES * 2),
+            sink: ByteSink::new(),
+            frame_no: 0,
+            bits: format.bits,
+        })
+    }
+
+    fn write_block(&mut self, block: &[f32], bits: Bits) -> Result<(), ExportError> {
+        debug_assert_eq!(bits, self.bits, "FLAC depth is fixed at create time");
+        for &sample in block {
+            self.pending.push(integer_sample(sample, self.bits));
+        }
+        while self.pending.len() >= FLAC_BLOCK_FRAMES * 2 {
+            self.encode_frame(FLAC_BLOCK_FRAMES)?;
+        }
+        Ok(())
+    }
+
+    /// Encodes and writes the first `frames` pending per-channel samples.
+    fn encode_frame(&mut self, frames: usize) -> Result<(), ExportError> {
+        self.framebuf
+            .fill_interleaved(&self.pending[..frames * 2])
+            .map_err(|err| ExportError::Unsupported(format!("flac buffer fill: {err}")))?;
+        self.pending.drain(..frames * 2);
+        let frame = flacenc::encode_fixed_size_frame(
+            &self.config,
+            &self.framebuf,
+            self.frame_no,
+            self.stream.stream_info(),
+        )?;
+        self.stream.stream_info_mut().update_frame_info(&frame);
+        self.sink.clear();
+        frame.write(&mut self.sink)?;
+        self.file.write_all(self.sink.as_slice())?;
+        self.frame_no += 1;
+        Ok(())
+    }
+
+    fn finalize(mut self) -> Result<(), ExportError> {
+        if !self.pending.is_empty() {
+            let frames = self.pending.len() / 2;
+            // The engine's blocks are 128 frames, so the remainder is always a
+            // multiple of 128 — comfortably above FLAC's minimum block of 16.
+            debug_assert!(frames >= 16, "FLAC partial block too small: {frames}");
+            self.encode_frame(frames)?;
+        }
+        // Total samples and block sizes are only known now; rewrite the fixed
+        // length header (fLaC + STREAMINFO) in place. MD5 stays zero (D5).
+        let mut header = ByteSink::new();
+        self.stream.write(&mut header)?;
+        self.file.seek(SeekFrom::Start(0))?;
+        self.file.write_all(header.as_slice())?;
+        self.file.flush()?;
+        Ok(())
+    }
+}
+
+fn open_writer(pass: &ExportPass, format: ExportFormat) -> Result<ExportSink, ExportError> {
+    ExportSink::create(pass, format)
 }
 
 /// Tail length in blocks: one second past the end point.
@@ -580,8 +823,8 @@ mod tests {
     };
 
     use super::{
-        Bits, ExportJob, ExportPass, ExportRange, TrackSel, WavFormat, export_end_ticks,
-        sample_rate_choices, sanitize_file_part, stem_path,
+        Bits, Container, ExportFormat, ExportJob, ExportPass, ExportRange, ExportSink, TrackSel,
+        export_end_ticks, sample_rate_choices, sanitize_file_part, stem_path,
     };
 
     fn project_with(midi_ends: &[u32], control_ends: &[u32], audio_ends: &[u32]) -> Project {
@@ -722,6 +965,123 @@ mod tests {
             stem_path(mix, "Lead"),
             std::path::PathBuf::from("/songs/Demo Song_Lead.wav")
         );
+        // F-059 D8: stems follow the mix's container extension.
+        let mix = std::path::Path::new("/songs/Demo Song.flac");
+        assert_eq!(
+            stem_path(mix, "Lead"),
+            std::path::PathBuf::from("/songs/Demo Song_Lead.flac")
+        );
+    }
+
+    #[test]
+    fn container_derives_from_the_path_extension() {
+        let path = |name: &str| std::path::PathBuf::from(name);
+        assert_eq!(
+            Container::from_path(&path("mix.wav")).unwrap(),
+            Container::Wav
+        );
+        assert_eq!(
+            Container::from_path(&path("mix.FLAC")).unwrap(),
+            Container::Flac,
+            "extensions are case-insensitive"
+        );
+        assert!(matches!(
+            Container::from_path(&path("mix.aiff")),
+            Err(super::ExportError::UnsupportedExtension(_))
+        ));
+        assert!(matches!(
+            Container::from_path(&path("mix")),
+            Err(super::ExportError::MissingExtension(_))
+        ));
+        assert_eq!(
+            Container::Flac.bits(),
+            [Bits::Int16, Bits::Int24].as_slice(),
+            "FLAC has no float sample format"
+        );
+        assert_eq!(Container::Wav.bits().len(), 3);
+    }
+
+    /// F-059: 16- and 24-bit FLAC decode back sample for sample, and the
+    /// STREAMINFO records the settings and the real total.
+    #[test]
+    fn flac_roundtrip_is_sample_exact() {
+        let dir = std::env::temp_dir().join(format!("glitcherz_flac_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        let total_frames: usize = 4096 + 384; // one full block + a partial one
+        for bits in [Bits::Int16, Bits::Int24] {
+            let path = dir.join(format!("roundtrip_{}.flac", bytes_label(bits),));
+            let format = ExportFormat {
+                container: Container::Flac,
+                sample_rate: 48_000,
+                bits,
+            };
+            let mut sink =
+                ExportSink::create(&ExportPass::mix(path.clone()), format).expect("flac writer");
+
+            let mut expected: Vec<i32> = Vec::with_capacity(total_frames * 2);
+            let mut block = vec![0.0f32; 128 * 2];
+            let mut written = 0usize;
+            while written < total_frames {
+                let frames = (total_frames - written).min(128);
+                for frame in 0..frames {
+                    for ch in 0..2 {
+                        let n = written + frame;
+                        let sample = ((n as f32 * 0.017 + ch as f32 * 0.3).sin()) * 0.9;
+                        block[frame * 2 + ch] = sample;
+                        expected.push(super::integer_sample(sample, bits));
+                    }
+                }
+                sink.write_block(&block[..frames * 2], bits)
+                    .expect("write block");
+                written += frames;
+            }
+            sink.finalize().expect("finalize");
+
+            let bytes = std::fs::read(&path).expect("read flac");
+            assert_eq!(&bytes[..4], b"fLaC", "FLAC stream marker");
+            let mut reader = claxon::FlacReader::open(&path).expect("decode flac");
+            let info = reader.streaminfo();
+            assert_eq!(info.sample_rate, 48_000);
+            assert_eq!(info.channels, 2);
+            assert_eq!(
+                info.bits_per_sample,
+                if bits == Bits::Int16 { 16 } else { 24 }
+            );
+            assert_eq!(
+                info.samples,
+                Some(total_frames as u64),
+                "STREAMINFO total_samples is rewritten at finalize"
+            );
+            let decoded: Vec<i32> = reader.samples().map(Result::unwrap).collect();
+            assert_eq!(decoded, expected, "{bits:?} roundtrip is sample-exact");
+            drop(reader);
+            let _ = std::fs::remove_file(&path);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn flac_rejects_float32() {
+        let path = std::env::temp_dir().join(format!("glitcherz_bad_{}.flac", std::process::id()));
+        let format = ExportFormat {
+            container: Container::Flac,
+            sample_rate: 44_100,
+            bits: Bits::Float32,
+        };
+        let err = match ExportSink::create(&ExportPass::mix(path.clone()), format) {
+            Ok(_) => panic!("32-bit float FLAC must be rejected"),
+            Err(err) => err,
+        };
+        assert!(matches!(err, super::ExportError::Unsupported(_)));
+        assert!(!path.exists(), "rejection happens before the file opens");
+    }
+
+    fn bytes_label(bits: Bits) -> &'static str {
+        match bits {
+            Bits::Int16 => "16",
+            Bits::Int24 => "24",
+            Bits::Float32 => "32f",
+        }
     }
 
     /// S3c: one job renders the mix and every stem into its own file, with the
@@ -731,7 +1091,8 @@ mod tests {
     fn a_multi_pass_job_writes_every_pass_in_the_requested_format() {
         let dir = std::env::temp_dir().join(format!("glitcherz_stems_{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("create temp dir");
-        let format = WavFormat {
+        let format = ExportFormat {
+            container: Container::Wav,
             sample_rate: 22_050,
             bits: Bits::Int24,
         };
