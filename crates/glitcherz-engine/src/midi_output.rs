@@ -794,6 +794,47 @@ mod tests {
         assert!(off_rx.pop().is_err(), "clock off must not reach the ring");
     }
 
+    /// The worker answers a binding request — proves the command / reply
+    /// round-trip does not deadlock. Ports are not touched, so this runs
+    /// without any MIDI hardware.
+    #[test]
+    fn the_worker_answers_an_empty_binding_list() {
+        let mut hub = hub();
+        assert_eq!(
+            hub.set_bindings(&[]).expect("the worker must answer"),
+            Vec::<String>::new()
+        );
+    }
+
+    /// A port nobody has is reported back, never fatal: one unplugged device
+    /// must not take the whole feature down.
+    #[test]
+    fn a_missing_port_is_reported_not_fatal() {
+        let mut hub = hub();
+        let missing = hub
+            .set_bindings(&[("glitcherz-no-such-port".to_string(), vec![0])])
+            .expect("the worker must answer");
+        assert_eq!(missing, vec!["glitcherz-no-such-port".to_string()]);
+    }
+
+    /// A hub over a real ring, with nothing bound.
+    fn hub() -> super::MidiOutputHub {
+        let (producer, consumer) = rtrb::RingBuffer::new(super::MIDI_OUT_QUEUE_CAPACITY);
+        let _tap = MidiOutTap::new(
+            producer,
+            Arc::new(AtomicU32::new(0)),
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicU64::new(0)),
+        );
+        super::MidiOutputHub::new(
+            consumer,
+            Arc::new(AtomicU32::new(0)),
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicU64::new(0)),
+        )
+        .expect("the worker thread must start")
+    }
+
     #[test]
     fn a_bound_track_can_still_be_silent_when_nothing_is_bound() {
         let (mut tap, mut rx, _) = tap(0, true);
