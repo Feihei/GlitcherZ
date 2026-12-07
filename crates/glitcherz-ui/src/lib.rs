@@ -1888,6 +1888,10 @@ pub struct GlitcherZApp {
     /// the missing-media prompt; every path is a **stored** string so it can be
     /// rewritten by key. Recomputed on open, collect and relocate.
     missing_media: Vec<String>,
+    /// F-042: may the current document read references outside its project
+    /// folder? New documents start trusted; opening a project with external
+    /// references asks first and defaults to internal-only.
+    trust_external: bool,
     /// Status bar message (text + time shown + severity; disappears
     /// automatically after a timeout).
     status_message: Option<(String, Instant, MessageKind)>,
@@ -2294,6 +2298,7 @@ impl GlitcherZApp {
             autosave_app_dir,
             autosave_clock: autosave::Clock::new(Instant::now()),
             missing_media: Vec::new(),
+            trust_external: true,
             status_message: None,
             record_refusal: None,
             record_started_at: None,

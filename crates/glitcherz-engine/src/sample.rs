@@ -56,6 +56,8 @@ pub enum SampleError {
     Empty,
     #[error("sample has more than 2 channels ({0})")]
     TooManyChannels(u16),
+    #[error("external reference blocked by the project trust policy: {0}")]
+    Blocked(String),
 }
 
 /// Frames aggregated into one waveform column (min/max pair) for timeline

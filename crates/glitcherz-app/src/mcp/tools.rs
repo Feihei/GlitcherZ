@@ -411,6 +411,7 @@ fn render_wav(server: &mut Server, args: &Value) -> Result<ToolResult, String> {
         sample_rate: optional_u32(args, "rate")?.unwrap_or(44_100),
         bits,
         end_ticks: optional_u32(args, "to_ticks")?,
+        trust_external: true,
     };
     let policy = if server.allow_plugins {
         SpawnPolicy::Offline

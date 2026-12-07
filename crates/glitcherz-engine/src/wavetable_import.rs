@@ -30,6 +30,8 @@ pub enum WavetableError {
     BadLength(usize),
     #[error("wavetable file has no samples")]
     Empty,
+    #[error("external reference blocked by the project trust policy: {0}")]
+    Blocked(String),
 }
 
 /// A decoded bank plus any non-fatal warning worth showing in the UI.

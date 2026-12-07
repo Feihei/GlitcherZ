@@ -36,11 +36,17 @@ pub(crate) trait Media {
         sample_rate: f32,
     ) -> DrumKitProcessor;
 
-    fn audio_data(&mut self, resolved: &Path) -> Result<Arc<SampleData>, SampleError>;
+    fn audio_data(&mut self, stored: &str, resolved: &Path)
+    -> Result<Arc<SampleData>, SampleError>;
 
     /// Decoded user wavetable bank (F-043). The built-in bank is supplied by
     /// `WavetableProcessor::new` when this returns an error.
     fn wavetable_bank(&mut self, stored: &str) -> Result<Arc<WavetableBank>, WavetableError>;
+
+    /// F-042: whether the current trust policy allows reading `stored`.
+    /// Relative paths and files under the project directory are always
+    /// allowed; absolute paths outside it need an explicit trust decision.
+    fn allows_path(&self, stored: &str) -> bool;
 }
 
 /// Resolves a project-relative media path (mirrors
@@ -66,10 +72,16 @@ impl Media for AppMedia<'_> {
         stored: &str,
         sample_rate: f32,
     ) -> Result<SampleVoiceProcessor, SampleError> {
+        if !self.allows_path(stored) {
+            return Err(SampleError::Blocked(stored.to_string()));
+        }
         self.0.obtain_sample_voice(stored, sample_rate)
     }
 
     fn sf2_voice(&mut self, stored: &str, sample_rate: f32) -> Result<Sf2VoiceProcessor, Sf2Error> {
+        if !self.allows_path(stored) {
+            return Err(Sf2Error::Blocked(stored.to_string()));
+        }
         self.0.obtain_sf2_voice(stored, sample_rate)
     }
 
@@ -79,15 +91,37 @@ impl Media for AppMedia<'_> {
         gain: f32,
         sample_rate: f32,
     ) -> DrumKitProcessor {
-        self.0.obtain_drum_kit_voice(slots, gain, sample_rate)
+        // A blocked slot is skipped exactly like a broken file; the kit keeps
+        // its other slots and the document keeps every path.
+        let allowed: Vec<glitcherz_model::DrumSlot> = slots
+            .iter()
+            .filter(|slot| self.allows_path(&slot.path))
+            .cloned()
+            .collect();
+        self.0.obtain_drum_kit_voice(&allowed, gain, sample_rate)
     }
 
-    fn audio_data(&mut self, resolved: &Path) -> Result<Arc<SampleData>, SampleError> {
+    fn audio_data(
+        &mut self,
+        stored: &str,
+        resolved: &Path,
+    ) -> Result<Arc<SampleData>, SampleError> {
+        if !self.allows_path(stored) {
+            return Err(SampleError::Blocked(stored.to_string()));
+        }
         self.0.sample_library.load(resolved)
     }
 
     fn wavetable_bank(&mut self, stored: &str) -> Result<Arc<WavetableBank>, WavetableError> {
+        if !self.allows_path(stored) {
+            return Err(WavetableError::Blocked(stored.to_string()));
+        }
         self.0.obtain_wavetable_bank(stored)
+    }
+
+    fn allows_path(&self, stored: &str) -> bool {
+        self.0.trust_external
+            || !glitcherz_model::path_is_external(self.0.project().base_dir.as_deref(), stored)
     }
 }
 
@@ -96,13 +130,15 @@ impl Media for AppMedia<'_> {
 pub(crate) struct FreshMedia {
     base_dir: Option<PathBuf>,
     samples: SampleLibrary,
+    allow_external: bool,
 }
 
 impl FreshMedia {
-    fn new(base_dir: Option<PathBuf>) -> Self {
+    fn new(base_dir: Option<PathBuf>, allow_external: bool) -> Self {
         Self {
             base_dir,
             samples: SampleLibrary::new(),
+            allow_external,
         }
     }
 
@@ -117,12 +153,18 @@ impl Media for FreshMedia {
         stored: &str,
         sample_rate: f32,
     ) -> Result<SampleVoiceProcessor, SampleError> {
+        if !self.allows_path(stored) {
+            return Err(SampleError::Blocked(stored.to_string()));
+        }
         let resolved = self.resolve(stored);
         let data = self.samples.load(&resolved)?;
         Ok(SampleVoiceProcessor::new(data, sample_rate))
     }
 
     fn sf2_voice(&mut self, stored: &str, sample_rate: f32) -> Result<Sf2VoiceProcessor, Sf2Error> {
+        if !self.allows_path(stored) {
+            return Err(Sf2Error::Blocked(stored.to_string()));
+        }
         let resolved = self.resolve(stored);
         let library = Arc::new(Sf2Library::load(&resolved)?);
         Sf2VoiceProcessor::new(library.font(), sample_rate)
@@ -137,6 +179,14 @@ impl Media for FreshMedia {
         let mut specs = Vec::with_capacity(slots.len());
         for slot in slots.iter().take(glitcherz_model::MAX_DRUM_SLOTS) {
             if slot.path.is_empty() {
+                continue;
+            }
+            if !self.allows_path(&slot.path) {
+                log::warn!(
+                    "Drum slot {} is blocked by the project trust policy: {}",
+                    slot.note,
+                    slot.path
+                );
                 continue;
             }
             let resolved = self.resolve(&slot.path);
@@ -161,13 +211,27 @@ impl Media for FreshMedia {
         processor
     }
 
-    fn audio_data(&mut self, resolved: &Path) -> Result<Arc<SampleData>, SampleError> {
+    fn audio_data(
+        &mut self,
+        stored: &str,
+        resolved: &Path,
+    ) -> Result<Arc<SampleData>, SampleError> {
+        if !self.allows_path(stored) {
+            return Err(SampleError::Blocked(stored.to_string()));
+        }
         self.samples.load(resolved)
     }
 
     fn wavetable_bank(&mut self, stored: &str) -> Result<Arc<WavetableBank>, WavetableError> {
+        if !self.allows_path(stored) {
+            return Err(WavetableError::Blocked(stored.to_string()));
+        }
         let resolved = self.resolve(stored);
         Ok(load_wavetable(&resolved)?.bank)
+    }
+
+    fn allows_path(&self, stored: &str) -> bool {
+        self.allow_external || !glitcherz_model::path_is_external(self.base_dir.as_deref(), stored)
     }
 }
 
@@ -526,6 +590,14 @@ fn spawn_instrument<M: Media>(
             (silent(), None)
         }
         VoiceSpec::Clap {
+            path, plugin_id, ..
+        } if !media.allows_path(path) => {
+            log::warn!(
+                "CLAP instrument `{plugin_id}` is outside the project and untrusted; rendering silence"
+            );
+            (silent(), None)
+        }
+        VoiceSpec::Clap {
             path,
             plugin_id,
             state,
@@ -564,6 +636,12 @@ fn spawn_instrument<M: Media>(
         },
         VoiceSpec::Vst3 { class_id, .. } if !policy.plugins() => {
             log::warn!("VST3 instrument `{class_id}` is disabled here; rendering silence");
+            (silent(), None)
+        }
+        VoiceSpec::Vst3 { path, class_id, .. } if !media.allows_path(path) => {
+            log::warn!(
+                "VST3 instrument `{class_id}` is outside the project and untrusted; rendering silence"
+            );
             (silent(), None)
         }
         VoiceSpec::Vst3 {
@@ -613,7 +691,7 @@ fn spawn_effect<M: Media>(
     params: &EffectParams,
     sample_rate: u32,
     sr: f32,
-    _media: &mut M,
+    media: &mut M,
     policy: SpawnPolicy,
     info: &mut SpawnInfo,
 ) -> (Box<dyn Processor>, Option<PluginGuard>) {
@@ -639,6 +717,12 @@ fn spawn_effect<M: Media>(
         // refused one does exactly the same thing.
         VoiceSpec::Clap { plugin_id, .. } if !policy.plugins() => {
             log::warn!("CLAP effect `{plugin_id}` is disabled here; using the built-in effect");
+            (crate::effect::processor(params, sr).processor, None)
+        }
+        VoiceSpec::Clap { path, plugin_id, .. } if !media.allows_path(path) => {
+            log::warn!(
+                "CLAP effect `{plugin_id}` is outside the project and untrusted; using the built-in effect"
+            );
             (crate::effect::processor(params, sr).processor, None)
         }
         VoiceSpec::Clap {
@@ -673,6 +757,12 @@ fn spawn_effect<M: Media>(
         },
         VoiceSpec::Vst3 { class_id, .. } if !policy.plugins() => {
             log::warn!("VST3 effect `{class_id}` is disabled here; using the built-in effect");
+            (crate::effect::processor(params, sr).processor, None)
+        }
+        VoiceSpec::Vst3 { path, class_id, .. } if !media.allows_path(path) => {
+            log::warn!(
+                "VST3 effect `{class_id}` is outside the project and untrusted; using the built-in effect"
+            );
             (crate::effect::processor(params, sr).processor, None)
         }
         VoiceSpec::Vst3 {
@@ -803,7 +893,7 @@ pub(crate) fn audio_clip_table<M: Media>(
     let mut table = empty_clip_table();
     for (slot, clip) in table.iter_mut().zip(clips.iter().take(MAX_TRACK_CLIPS)) {
         let resolved = resolve_media(base_dir, &clip.path);
-        match media.audio_data(&resolved) {
+        match media.audio_data(&clip.path, &resolved) {
             Ok(data) => {
                 *slot = Some(RtAudioClip {
                     start_ticks: f64::from(clip.start_ticks),
@@ -1022,6 +1112,10 @@ pub struct RenderOptions {
     pub bits: export_audio::Bits,
     /// Optional explicit end tick; `None` renders the full song.
     pub end_ticks: Option<u32>,
+    /// F-042: allow media / SoundFonts / wavetables / plugins outside the
+    /// project folder. CLI / MCP default to `false`; a fresh document has no
+    /// external references, so the library default stays permissive.
+    pub trust_external: bool,
 }
 
 impl Default for RenderOptions {
@@ -1030,6 +1124,7 @@ impl Default for RenderOptions {
             sample_rate: 44_100,
             bits: export_audio::Bits::Int24,
             end_ticks: None,
+            trust_external: true,
         }
     }
 }
@@ -1102,7 +1197,7 @@ pub fn render_doc_to_wav_with(
         sample_rate: options.sample_rate,
         bits: options.bits,
     };
-    let mut media = FreshMedia::new(project.base_dir.clone());
+    let mut media = FreshMedia::new(project.base_dir.clone(), options.trust_external);
     let graph = assemble_offline(project, options.sample_rate, window, &mut media, policy);
     let passes = vec![export_audio::ExportPass::mix(output.to_path_buf())];
     let mut job = export_audio::ExportJob::new(
@@ -1180,6 +1275,20 @@ mod tests {
         path
     }
 
+    /// F-042: the gate accepts relative/project paths and rejects absolute
+    /// paths outside the project unless the caller explicitly trusts them.
+    #[test]
+    fn trust_gate_allows_only_internal_paths_by_default() {
+        let base = std::env::temp_dir().join("glitcherz-trust-gate");
+        let outside = std::env::temp_dir().join("glitcherz-trust-outside.wav");
+        let media = FreshMedia::new(Some(base.clone()), false);
+        assert!(media.allows_path("stems/kick.wav"));
+        assert!(media.allows_path(&base.join("stems/kick.wav").to_string_lossy()));
+        assert!(!media.allows_path(&outside.to_string_lossy()));
+        let trusted = FreshMedia::new(Some(base), true);
+        assert!(trusted.allows_path(&outside.to_string_lossy()));
+    }
+
     #[test]
     fn media_paths_resolve_relative_to_the_project() {
         let base = Path::new("/music/song");
@@ -1209,6 +1318,7 @@ mod tests {
             sample_rate: 22_050,
             bits: export_audio::Bits::Int16,
             end_ticks: Some(1920),
+            trust_external: true,
         };
         let a = render_project_to_wav(&input, &first, options).expect("first render");
         let b = render_project_to_wav(&input, &second, options).expect("second render");
@@ -1292,6 +1402,7 @@ mod tests {
             sample_rate: 22_050,
             bits: export_audio::Bits::Int16,
             end_ticks: Some(1920),
+            trust_external: true,
         };
         let render = |tag: &str, p: &Project| -> PathBuf {
             let input = save_temp(p, tag);
@@ -1374,6 +1485,7 @@ mod tests {
             sample_rate: 22_050,
             bits: export_audio::Bits::Int16,
             end_ticks: Some(1920),
+            trust_external: true,
         };
         let render = |tag: &str, p: &Project| -> PathBuf {
             let input = save_temp(p, tag);
@@ -1460,6 +1572,7 @@ mod tests {
             sample_rate: 22_050,
             bits: export_audio::Bits::Int16,
             end_ticks: Some(1920),
+            trust_external: true,
         };
         let render = |tag: &str, project: &Project| -> f32 {
             let input = save_temp(project, tag);
@@ -1544,6 +1657,7 @@ mod tests {
             sample_rate: 22_050,
             bits: export_audio::Bits::Int16,
             end_ticks: Some(11_520),
+            trust_external: true,
         };
         let input = save_temp(&project, "modal");
         let out =
@@ -1598,6 +1712,7 @@ mod tests {
             sample_rate: 22_050,
             bits: export_audio::Bits::Int16,
             end_ticks: Some(11_520),
+            trust_external: true,
         };
         let input = save_temp(&project, "pluck");
         let out =
@@ -1651,6 +1766,7 @@ mod tests {
             sample_rate: 22_050,
             bits: export_audio::Bits::Int16,
             end_ticks: Some(11_520),
+            trust_external: true,
         };
         let input = save_temp(&project, "organ");
         let out =
@@ -1704,6 +1820,7 @@ mod tests {
             sample_rate: 22_050,
             bits: export_audio::Bits::Int16,
             end_ticks: Some(11_520),
+            trust_external: true,
         };
         let input = save_temp(&project, "wavetable");
         let out =
@@ -1743,6 +1860,7 @@ mod tests {
             sample_rate: 22_050,
             bits: export_audio::Bits::Int16,
             end_ticks: Some(1920),
+            trust_external: true,
         };
         render_project_to_wav(&input, &cli_out, options).expect("cli render");
 
@@ -1752,7 +1870,7 @@ mod tests {
             sample_rate: options.sample_rate,
             bits: options.bits,
         };
-        let mut media = FreshMedia::new(loaded.base_dir.clone());
+        let mut media = FreshMedia::new(loaded.base_dir.clone(), true);
         let graph = assemble_offline(
             &loaded,
             options.sample_rate,

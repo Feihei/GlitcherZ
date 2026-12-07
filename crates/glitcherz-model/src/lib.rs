@@ -7615,18 +7615,7 @@ impl Project {
     /// paths are project assets by definition. Without a `base_dir` (unsaved
     /// document) every absolute path is external.
     pub fn is_external_path(&self, path: &str) -> bool {
-        if path.is_empty() {
-            return false;
-        }
-        let stored = path.replace('\\', "/");
-        let candidate = Path::new(&stored);
-        if !candidate.is_absolute() {
-            return false;
-        }
-        let Some(base) = &self.base_dir else {
-            return true;
-        };
-        !normalize_path(candidate).starts_with(normalize_path(base))
+        path_is_external(self.base_dir.as_deref(), path)
     }
 
     /// Every project reference outside the project directory (F-042): media plus
@@ -8202,6 +8191,26 @@ impl Default for ProjectMetadata {
             meter_markers: Vec::new(),
         }
     }
+}
+
+/// Whether a stored project path points outside `base_dir` (F-042 D2).
+///
+/// This is the single decision used by the open dialog, the live media gate
+/// and the offline renderer. Relative paths are project assets by definition;
+/// an absolute path needs a base directory that contains it.
+pub fn path_is_external(base_dir: Option<&Path>, stored: &str) -> bool {
+    if stored.is_empty() {
+        return false;
+    }
+    let normalized = stored.replace('\\', "/");
+    let candidate = Path::new(&normalized);
+    if !candidate.is_absolute() {
+        return false;
+    }
+    let Some(base) = base_dir else {
+        return true;
+    };
+    !normalize_path(candidate).starts_with(normalize_path(base))
 }
 
 /// One project reference that points outside the project directory (F-042).

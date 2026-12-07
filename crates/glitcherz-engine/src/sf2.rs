@@ -31,6 +31,8 @@ pub enum Sf2Error {
     NoPresets,
     #[error("failed to create the sf2 synthesizer: {0}")]
     Synth(#[from] rustysynth_ext::SynthesizerError),
+    #[error("external reference blocked by the project trust policy: {0}")]
+    Blocked(String),
 }
 
 /// One preset of a loaded SoundFont, addressed as `bank:program` (D7).

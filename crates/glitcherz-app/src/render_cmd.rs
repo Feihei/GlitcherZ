@@ -24,6 +24,7 @@ impl RenderArgs<'_> {
             sample_rate: self.rate,
             bits: parse_bits(self.bits)?,
             end_ticks: self.end_ticks,
+            trust_external: true,
         })
     }
 }
