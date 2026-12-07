@@ -74,6 +74,9 @@ const LOOP_EDGE_GRAB: f32 = 5.0;
 const MARKER_GRAB: f32 = 6.0;
 /// Half-width of the grab zone at a clip's right edge (resize handle).
 const EDGE_GRAB: f32 = 6.0;
+/// Height of the fade-handle band along an audio clip's top edge (F-056).
+/// Inside it the corner handles a fade, below it the edge trims.
+const FADE_BAND: f32 = 8.0;
 
 /// Accent color for selected clips (matches the roll's selection family).
 const SELECTED: Color32 = Color32::from_rgb(240, 190, 80);
@@ -233,6 +236,13 @@ enum ResizeEdge {
     End,
 }
 
+/// Which end of an audio clip a fade handle drags (F-056).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FadeEdge {
+    In,
+    Out,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Drag {
     Move {
@@ -248,6 +258,16 @@ enum Drag {
         /// original placement (not from the previous frame's result).
         origin_start: u32,
         origin_span: u32,
+    },
+    /// F-056: dragging a fade handle. The handle *position* is the fade
+    /// length, so the pointer maps straight onto seconds; `span_secs` is the
+    /// window captured at drag start (it cannot change during the gesture).
+    Fade {
+        row: RowKind,
+        clip: usize,
+        edge: FadeEdge,
+        start_ticks: u32,
+        span_secs: f64,
     },
 }
 
@@ -578,6 +598,18 @@ pub enum TimelineAction {
     /// End a head-trim gesture: drop the origin snapshot so the next trim
     /// starts from the then-current clip.
     EndClipTrim,
+    /// One frame of a fade-handle drag (F-056): both lengths in seconds,
+    /// already window-relative and clamped by the view. The caller merges the
+    /// gesture into a single undo step.
+    SetClipFade {
+        lane: TimelineLane,
+        track: usize,
+        clip: usize,
+        fade_in_s: f64,
+        fade_out_s: f64,
+    },
+    /// End a fade gesture (closes the merged undo step).
+    EndClipFadeEdit,
     /// Delete the clip at `clip`.
     RemoveClip {
         lane: TimelineLane,
@@ -846,6 +878,12 @@ pub(crate) trait Placement {
     /// Temporary mute (B2): the clip keeps everything, playback skips it.
     fn muted(&self) -> bool;
     fn set_muted(&mut self, muted: bool);
+    /// Fade lengths `(in, out)` in seconds (F-056). Audio is the only lane
+    /// with a window to fade; the others keep the zero default and never draw
+    /// handles. Read-only: a drag reports through [`TimelineAction::SetClipFade`].
+    fn fades(&self) -> (f64, f64) {
+        (0.0, 0.0)
+    }
 }
 
 impl Placement for MidiClip {
@@ -996,6 +1034,10 @@ impl Placement for AudioClip {
     }
     fn set_muted(&mut self, muted: bool) {
         self.muted = muted;
+    }
+    // F-056: the fade pair lives on the clip and is relative to its window.
+    fn fades(&self) -> (f64, f64) {
+        (self.fade_in_s, self.fade_out_s)
     }
 }
 
@@ -2468,6 +2510,8 @@ pub fn show(
                 };
                 let highlight = None;
                 let colors = RowColors::audio(p.selected_audio == i);
+                // F-056: the fade ramp reads as clip ink, not as chrome.
+                let fade_color = colors.clip_text.gamma_multiply(0.75);
                 lane_row(
                     ui,
                     state,
@@ -2503,6 +2547,28 @@ pub fn show(
                     // lane kinds — a trimmed wav reads as cropped, not as a
                     // shorter file.
                     &|clip: &AudioClip, painter: &egui::Painter, rect: Rect| {
+                        // F-056: the fade ramp sits over the waveform; the
+                        // handles appear on hover so idle clips stay clean.
+                        let px_per_sec = f64::from(px_per_tick) / p.sec_per_tick.max(1e-9);
+                        let hovered = painter
+                            .ctx()
+                            .pointer_hover_pos()
+                            .is_some_and(|pos| rect.contains(pos));
+                        for (fade_s, fade_in) in
+                            [(clip.fade_in_s, true), (clip.fade_out_s, false)]
+                        {
+                            if fade_s <= 0.0 && !hovered {
+                                continue;
+                            }
+                            draw_fade(
+                                painter,
+                                rect,
+                                (fade_s * px_per_sec).max(0.0) as f32,
+                                fade_in,
+                                fade_color,
+                                hovered,
+                            );
+                        }
                         let Some(data) = (p.waveform_of)(&clip.path) else {
                             draw_crop_teeth(painter, rect, clip.source_offset > 0.0, false);
                             return;
@@ -4047,7 +4113,20 @@ fn lane_row<T: Placement>(
         let end_x = lane.left()
             + (clips[index].start() + clips[index].span(sec_per_tick)) as f32 * px_per_tick;
         let wide_enough = end_x - start_x >= 3.0 * EDGE_GRAB;
-        if (wide_enough && (pos.x - start_x).abs() <= EDGE_GRAB)
+        // F-056: a fade handle owns the clip's top band (same cursor; the
+        // drag start picks the fade there instead of the trim).
+        let over_fade = wide_enough
+            && lane_kind == TimelineLane::Audio
+            && pos.y <= lane.top() + 2.0 + FADE_BAND
+            && {
+                let px_per_sec = f64::from(px_per_tick) / sec_per_tick.max(1e-9);
+                let (fade_in, fade_out) = clips[index].fades();
+                let in_x = start_x + (fade_in * px_per_sec) as f32;
+                let out_x = end_x - (fade_out * px_per_sec) as f32;
+                (pos.x - in_x).abs() <= EDGE_GRAB || (pos.x - out_x).abs() <= EDGE_GRAB
+            };
+        if over_fade
+            || (wide_enough && (pos.x - start_x).abs() <= EDGE_GRAB)
             || (pos.x - end_x).abs() <= EDGE_GRAB
         {
             ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
@@ -4163,6 +4242,34 @@ fn lane_row<T: Placement>(
                 // the clip is wide enough to keep a body to grab for a move
                 // (a narrow clip would otherwise be impossible to move).
                 let wide_enough = end_x - start_x >= 3.0 * EDGE_GRAB;
+                // F-056: the top band of an audio clip belongs to the fade
+                // handles and wins over the edge trim — a zero-length fade
+                // sits exactly on the corner, so the edge would shadow it.
+                // Narrow clips keep only the edges (the clip panel can still
+                // set a fade).
+                let fade = if wide_enough && row.lane() == TimelineLane::Audio {
+                    let band = Rect::from_min_max(
+                        pos2(start_x, lane.top() + 2.0),
+                        pos2(end_x, lane.top() + 2.0 + FADE_BAND),
+                    );
+                    if band.contains(pos) {
+                        let px_per_sec = f64::from(px_per_tick) / sec_per_tick.max(1e-9);
+                        let (fade_in, fade_out) = clips[index].fades();
+                        let in_x = start_x + (fade_in * px_per_sec) as f32;
+                        let out_x = end_x - (fade_out * px_per_sec) as f32;
+                        if (pos.x - in_x).abs() <= EDGE_GRAB {
+                            Some(FadeEdge::In)
+                        } else if (pos.x - out_x).abs() <= EDGE_GRAB {
+                            Some(FadeEdge::Out)
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
                 let edge = if wide_enough && (pos.x - start_x).abs() <= EDGE_GRAB {
                     Some(ResizeEdge::Start)
                 } else if (pos.x - end_x).abs() <= EDGE_GRAB {
@@ -4170,7 +4277,15 @@ fn lane_row<T: Placement>(
                 } else {
                     None
                 };
-                if let Some(edge) = edge {
+                if let Some(edge) = fade {
+                    state.drag = Some(Drag::Fade {
+                        row,
+                        clip: index,
+                        edge,
+                        start_ticks: origin_start,
+                        span_secs: f64::from(origin_span) * sec_per_tick,
+                    });
+                } else if let Some(edge) = edge {
                     state.drag = Some(Drag::Resize {
                         row,
                         clip: index,
@@ -4301,6 +4416,41 @@ fn lane_row<T: Placement>(
                             }
                         }
                     },
+                    // F-056: the handle position *is* the fade length, so the
+                    // pointer maps straight onto seconds from the clip edge.
+                    Some(Drag::Fade {
+                        clip,
+                        edge,
+                        start_ticks,
+                        span_secs,
+                        ..
+                    }) if clip < clips.len() => {
+                        let span_ticks = clips[clip].span(sec_per_tick);
+                        let tick = tick_at(pos.x);
+                        let secs = match edge {
+                            FadeEdge::In => (tick - start_ticks as f32) as f64 * sec_per_tick,
+                            FadeEdge::Out => {
+                                (start_ticks as f32 + span_ticks as f32 - tick) as f64
+                                    * sec_per_tick
+                            }
+                        };
+                        // A fade can cover the clip but never run past it.
+                        let secs = secs.clamp(0.0, span_secs);
+                        let (mut fade_in, mut fade_out) = clips[clip].fades();
+                        match edge {
+                            FadeEdge::In => fade_in = secs,
+                            FadeEdge::Out => fade_out = secs,
+                        }
+                        if (fade_in, fade_out) != clips[clip].fades() {
+                            actions.push(TimelineAction::SetClipFade {
+                                lane: row.lane(),
+                                track: row.track(),
+                                clip,
+                                fade_in_s: fade_in,
+                                fade_out_s: fade_out,
+                            });
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -4308,6 +4458,11 @@ fn lane_row<T: Placement>(
     }
 
     if response.drag_stopped_by(egui::PointerButton::Primary) {
+        // F-056: close the merged undo step the fade drag opened (same
+        // protocol as the meter-marker gesture).
+        if matches!(state.drag, Some(Drag::Fade { .. })) {
+            actions.push(TimelineAction::EndClipFadeEdit);
+        }
         state.drag = None;
         if state.head_trim.take().is_some() {
             actions.push(TimelineAction::EndClipTrim);
@@ -5227,6 +5382,37 @@ fn draw_crop_teeth(painter: &egui::Painter, rect: Rect, left: bool, right: bool)
             );
             y += TOOTH_H;
         }
+    }
+}
+
+/// F-056: one fade ramp inside an audio clip body. The line runs from the
+/// fully-attenuated corner up to unity `fade_px` from that edge; the square
+/// marks the draggable end (drawn while the clip is hovered, so an idle clip
+/// shows only its real fades).
+fn draw_fade(
+    painter: &egui::Painter,
+    rect: Rect,
+    fade_px: f32,
+    fade_in: bool,
+    color: Color32,
+    handle: bool,
+) {
+    let x_fade = if fade_in {
+        (rect.left() + fade_px).min(rect.right())
+    } else {
+        (rect.right() - fade_px).max(rect.left())
+    };
+    if fade_px >= 0.5 {
+        let (from, to) = if fade_in {
+            (pos2(rect.left(), rect.bottom()), pos2(x_fade, rect.top()))
+        } else {
+            (pos2(x_fade, rect.top()), pos2(rect.right(), rect.bottom()))
+        };
+        painter.line_segment([from, to], Stroke::new(1.0, color));
+    }
+    if handle {
+        let square = Rect::from_center_size(pos2(x_fade, rect.top() + 1.5), Vec2::splat(5.0));
+        painter.rect_filled(square, 1.0, color);
     }
 }
 
@@ -6730,6 +6916,21 @@ mod tests {
             gain: 1.0,
             ..AudioClip::default()
         }
+    }
+
+    /// F-056: only audio clips expose a fade pair; the placement trait's
+    /// default keeps MIDI / control clips out of the handle code entirely.
+    #[test]
+    fn fades_are_audio_only() {
+        let mut audio = audio_clip(0, 0.0, 2.0);
+        assert_eq!(audio.fades(), (0.0, 0.0));
+        audio.fade_in_s = 0.25;
+        audio.fade_out_s = 1.5;
+        assert_eq!(audio.fades(), (0.25, 1.5));
+
+        let midi = MidiClip::default();
+        assert_eq!(midi.fades(), (0.0, 0.0));
+        assert_eq!(ControlClip::default().fades(), (0.0, 0.0));
     }
 
     /// U11 D3: the audio tick span is derived from the seconds window at the

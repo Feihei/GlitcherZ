@@ -593,6 +593,14 @@ impl GlitcherZApp {
                 self.timeline_set_meter_marker(index, signature)
             }
             timeline::TimelineAction::EndMeterMarkerEdit => self.end_param_edit(),
+            timeline::TimelineAction::SetClipFade {
+                lane,
+                track,
+                clip,
+                fade_in_s,
+                fade_out_s,
+            } => self.timeline_set_clip_fade(lane, track, clip, fade_in_s, fade_out_s),
+            timeline::TimelineAction::EndClipFadeEdit => self.end_param_edit(),
             timeline::TimelineAction::RemoveMeterMarker { index } => {
                 self.timeline_remove_meter_marker(index)
             }
@@ -960,6 +968,52 @@ impl GlitcherZApp {
             // pushed only audio: dragging a MIDI/control clip left the
             // sequencer playing the previous placement until the next
             // unrelated edit, so the new span never sounded.
+            self.sync_clip_row(lane, track);
+        }
+    }
+
+    /// F-056: one frame of a fade-handle drag. Every frame merges into the
+    /// same undo step (keyed per clip), and the audio table is re-sent so the
+    /// fade is audible while dragging.
+    pub(crate) fn timeline_set_clip_fade(
+        &mut self,
+        lane: timeline::TimelineLane,
+        track: usize,
+        clip: usize,
+        fade_in_s: f64,
+        fade_out_s: f64,
+    ) {
+        if lane != timeline::TimelineLane::Audio {
+            return;
+        }
+        let before = self.begin_param_edit();
+        let mut changed = false;
+        if let Some(target) = self
+            .project_mut()
+            .audio_tracks
+            .get_mut(track)
+            .and_then(|track| track.clips.get_mut(clip))
+        {
+            // The window is the clamp: a fade may cover the clip, not pass it.
+            let span = target.source_len.max(0.0);
+            let fade_in_s = if fade_in_s.is_finite() {
+                fade_in_s.clamp(0.0, span)
+            } else {
+                0.0
+            };
+            let fade_out_s = if fade_out_s.is_finite() {
+                fade_out_s.clamp(0.0, span)
+            } else {
+                0.0
+            };
+            if target.fade_in_s != fade_in_s || target.fade_out_s != fade_out_s {
+                target.fade_in_s = fade_in_s;
+                target.fade_out_s = fade_out_s;
+                changed = true;
+            }
+        }
+        if changed {
+            self.commit_param_edit("Clip Fade", before, &format!("clip-fade:{track}:{clip}"));
             self.sync_clip_row(lane, track);
         }
     }
