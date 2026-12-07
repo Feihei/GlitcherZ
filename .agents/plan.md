@@ -366,7 +366,7 @@ Spec：`spec/midi-output.md`（D1–D11 + 验收）。
 - **绑定**：`MidiTrack.midi_out: Option<String>`（端口名，随工程保存，找不到只报告不阻断）；`ProjectMetadata.midi_clock_out` 控制 24 ppqn 时钟 + start/continue/stop。时钟与音符共用同一端口，多轨同端口只发一份。
 - **清理**：`release_pending_notes` 的按音高 off 同步推给输出；stop / pause / panic 额外发 16 通道 CC 120 / 123，保证任何情况下不留挂音。
 - **不做**：插件 MIDI 输出 / thru、块内时间戳、MTC、时钟输入、离线渲染带 MIDI 输出。
-- **状态**：实施中。
+- **状态**：已交付（2026-12-07），M1 / M2 / M3 三个 commit；实施要点见 `implementation.md` F-058。
 
 ## 历史系列索引
 

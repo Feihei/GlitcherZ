@@ -83,6 +83,7 @@ pub mod inspector_panel;
 pub mod keyboard;
 pub mod media;
 pub mod meter_ui;
+pub mod midi_out;
 pub mod mixer_panel;
 pub mod mod_keys;
 pub mod patch;
@@ -1872,6 +1873,9 @@ pub struct GlitcherZApp {
     /// Ports the last binding pass could not find (bound but unplugged). Shown
     /// once in the status bar, not every frame.
     midi_missing: Vec<String>,
+    /// Hardware MIDI output (F-058): the `MIDI ▸ Output…` dialog state plus the
+    /// routing last handed to the engine hub.
+    midi_out: midi_out::MidiOutState,
     /// Wall-clock of the last automatic port enumeration (hot-plug detection).
     /// `None` until the first frame; polling is throttled to once a second.
     midi_ports_polled_at: Option<Instant>,
@@ -2310,6 +2314,7 @@ impl GlitcherZApp {
             midi_ports: Vec::new(),
             midi_bindings: Vec::new(),
             midi_missing: Vec::new(),
+            midi_out: midi_out::MidiOutState::default(),
             midi_ports_polled_at: None,
             held_notes: keyboard::HeldNotes::default(),
             current_note: None,
@@ -2720,6 +2725,9 @@ impl eframe::App for GlitcherZApp {
         // a stale connection to an unplugged one is dropped).
         self.poll_midi_ports();
         self.sync_midi_bindings();
+        // F-058: hardware output follows the same pattern — the document owns
+        // the binding, the hub only sees the changes.
+        self.sync_midi_out();
 
         // U2: an open unsaved-changes modal owns the keyboard (its Escape
         // cancels); the transport / note shortcuts stay out of the way. The
@@ -3023,6 +3031,8 @@ impl eframe::App for GlitcherZApp {
         self.missing_media_dialog(ui.ctx());
         // F-042: the open / recovery decision for external references.
         self.trust_dialog(ui.ctx());
+        // F-058: per-track hardware MIDI output.
+        self.midi_output_dialog(ui.ctx());
 
         // U7: the export range modal rides above every panel (the
         // unsaved-changes precedent).

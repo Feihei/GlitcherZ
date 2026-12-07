@@ -233,6 +233,26 @@ impl GlitcherZApp {
                         self.request_trust_reauth();
                     }
                 });
+                // F-058: hardware MIDI output lives in its own menu next to
+                // File / Edit — it is a routing concern, not a document one.
+                ui.menu_button("MIDI", |ui| {
+                    if ui
+                        .button("Output…")
+                        .on_hover_text("Send each track's notes to a hardware MIDI port")
+                        .clicked()
+                    {
+                        ui.close();
+                        self.open_midi_output_dialog();
+                    }
+                    if ui
+                        .button("All Notes Off")
+                        .on_hover_text("Silence every connected device now")
+                        .clicked()
+                    {
+                        ui.close();
+                        self.midi_all_notes_off();
+                    }
+                });
                 ui.menu_button("Edit", |ui| {
                     let undo_text = match self.session.undo_label() {
                         Some(label) => format!("Undo {label}"),

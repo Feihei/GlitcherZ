@@ -80,7 +80,7 @@
 | F-055 | Patch 预设（单节点原位应用 + 图片段实例化 + 预设库菜单 + 插入线中 + 管理模态） | PATCH / VOICE / MIX / PROJ / UI | `preset.md` | M1–M4 ✅ |
 | F-056 | Audio clip 淡入淡出与边界 declick（clip 字段 + 手柄 + 面板） | ENGINE / EDIT / UI | `audio-fade.md` | ✅ |
 | F-057 | 时间码显示（tick → 秒按 tempo 曲线积分） | MODEL / UI | `timecode.md` | ✅ |
-| F-058 | MIDI 输出（每轨端口 + 24 ppqn 时钟） | MODEL / ENGINE / UI | `midi-output.md` | |
+| F-058 | MIDI 输出（每轨端口 + 24 ppqn 时钟） | MODEL / ENGINE / UI | `midi-output.md` | ✅ |
 
 > 无独立 spec 的历史条目（transport / 文件管理 U2 / U10 / U14 / I 系列 / B2 / W3a–c 等）保留字母别名，不做回溯编号；新特性一律先写 spec 再领号。
 
@@ -1947,3 +1947,15 @@ plan.md 此后只保留未完成项与活跃系列；下列系列的实施记录
 - **显示**：状态栏改为 `Pos {bar}.{beat} · {m:ss.mmm}`，`bar.beat` 仍走 `bar_beat_at`（拍号分段感知）；`format_timecode` 先四舍五入到毫秒再拆字段（`59.9996 → 1:00.000`），≥ 1 小时带小时位，非有限 / 负值回落 `0:00.000`。`Uptime` 标签删除。
 - **测试**：`time_map_without_a_curve_is_the_base_tempo`（960 tick = 0.5 s、无自动化只有 2 个 mark）、`tempo_curve_drives_the_time_map`（200 BPM 下 960 tick = 0.3 s）、`tempo_map_follows_track_order_and_gaps`（双轨覆盖 + 回落 base）、`muted_tempo_clip_is_ignored`（且不再细分）、`looped_tempo_clip_repeats_its_phase`（相位重复、去掉 `loop` 后越界回落）、`timecode_formats_minutes_and_hours`（进位、小时、NaN、负值）。
 - **门禁**：`cargo fmt --all` / `cargo clippy --workspace --all-targets -D warnings` 干净；`cargo test --workspace` = 1519 passed / 0 failed（沙箱外；首跑 `LNK1104` 为链接器偶发占用，重跑即过）。
+
+#### MIDI 输出（F-058，2026-12-07 交付）
+
+- **tap 点**：`SequencerSink`，不是节点图输出。`SequencerSink::note` 增加 `channel: u8`，`pending_offs` 由 `(u64, u8)` 变 `(u64, u8, u8)`（时间、音高、通道）——内部图忽略通道，MIDI 输出用它还原 clip 里写的通道。`GraphSink` 同时喂 `RtGraph::track_note` 与 `MidiOutTap`，两边不会对「这一轨弹了什么」产生分歧。琶音器 / LFO / MIDI Envelope 这类乐器侧事件不转发（MIDI 输出 = 这一轨写了什么）。
+- **RT 边界**：`MidiOutTap` = `Option<rtrb::Producer<MidiOutEvent>>` + 绑定掩码 `AtomicU32`（每轨一位）+ 时钟开关 `AtomicBool` + 丢弃计数。未绑定的轨每个事件只花一次原子读；离线引擎拿 `MidiOutTap::disabled()`，`producer` 为 `None`，全部方法立即返回，所以 `--render` / `export` 不可能等硬件。
+- **发送线程**：`MidiOutputHub` 起一个 worker，**所有 `midir` 对象都在这个线程里创建**——`MidiOutputConnection` 只在 winmm / winrt / android 上声明了 `Send`，coremidi / alsa 没有，把连接 move 过线程会让 macOS / Linux 编不过。因此 `set_bindings` 发命令 + 等回执（250 ms 超时），端口打不开时把名字回传，UI 报一条状态；被替换的连接先 `silence()`（16 通道 CC 120 / 123）再 drop，不留挂音。轮询 1 ms。
+- **时钟**：`Sequencer::emit_clocks` 在每段 `[t0, t1)` 里按 `TICKS_PER_QUARTER / 24`（40 tick）发**绝对**栅格点，索引不累加所以不漂；窗口起点不在栅格上时取下一个点。`Play` 在位置 0 发 `Start`、否则 `Continue`；`Stop` / `Pause` 发 `Stop`；循环回卷不发 Start。时钟只在「至少一个轨绑了端口」且勾了 `Send clock` 时入队。
+- **顺手修掉的一个哑火**：`release_pending_notes()` 原先在 `sequencer.stop()/play()/pause()/seek()` **之后**调用，而那几个方法第一步就把 `pending_offs` 清空——所谓「按音高释放」一直是空操作，内部图实际靠 `note_off_all()` 兜底。四个分支都改成先释放再改状态；内部可闻行为不变，硬件输出这才真的收到音符级 off。
+- **模型**：`MidiTrack.midi_out: Option<String>` 与 `ProjectMetadata.midi_clock_out: bool` 都是 additive（`None` / `false` 不落盘），`PROJECT_VERSION` 不动。
+- **UI**：走带栏新增 `MIDI` 菜单（`Output…` / `All Notes Off`）。`midi_out::sync_midi_out` 每帧把文档推导成 `(port, tracks)` 路由，与上次应用值比对后才动 hub；`bindings_of()` 是纯函数（同端口多轨合并、`Some("")` 视为未绑定）。对话框里换端口 / 勾时钟都是一步 undo（`MIDI Out` / `MIDI Clock`）。
+- **测试**：编码逐字节（note / CC / 弯音三态 / 压力 / 音色切换 / `0xF8` `0xFA` `0xFB` `0xFC`）、掩码门禁（未绑定不入队、解绑立即生效）、力度量化（`0.0` 仍发 1）、时钟栅格（1 秒 = 48 脉冲、全部落在 40 tick 整数倍）、通道传播（sequencer 与 block 两层）、走带消息（Start / Stop / AllNotesOff / 按音高 off）、绑定推导三态。
+- **门禁**：`cargo fmt --all` / `cargo clippy --workspace --all-targets -D warnings` 干净；`cargo test --workspace` = 1537 passed / 0 failed（沙箱外）。

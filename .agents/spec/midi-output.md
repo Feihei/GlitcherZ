@@ -1,7 +1,7 @@
 # MIDI 输出（每轨硬件输出 + 24 ppqn 时钟）
 
 > ID: F-058 · 域: MODEL / ENGINE / UI
-> 状态：实施中（2026-12-07 立项）
+> 状态：已交付（2026-12-07 立项并交付，M1–M3）
 > 关联：`recording.md`（R3 MIDI 输入 / midir 接线）、`timeline.md`（MIDI 轨与 clip）、`control-tracks.md`（控制器是事件而非参数）、`cli-commands.md`（离线渲染边界）
 
 ## 1. 问题
