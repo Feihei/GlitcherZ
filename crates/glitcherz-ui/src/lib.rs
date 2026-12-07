@@ -2114,6 +2114,8 @@ pub struct GlitcherZApp {
     export_dialog_open: bool,
     /// Selected range inside the export dialog.
     export_range_choice: export_audio::ExportRange,
+    /// Selected file container (F-059 M2), sticky across exports.
+    export_container: export_audio::Container,
     /// Selected bit depth (S3c). Sticky across exports: a delivery format is
     /// a session preference, not a per-file question.
     export_bits: export_audio::Bits,
@@ -2394,6 +2396,7 @@ impl GlitcherZApp {
             input_dropped_seen: 0,
             export_dialog_open: false,
             export_range_choice: export_audio::ExportRange::FullSong,
+            export_container: export_audio::Container::Wav,
             export_bits: export_audio::Bits::Int24,
             export_sample_rate: device_sample_rate,
             export_stems: false,

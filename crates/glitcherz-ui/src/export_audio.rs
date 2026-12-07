@@ -296,6 +296,13 @@ pub fn stem_path(mix: &Path, suffix: &str) -> PathBuf {
     mix.with_file_name(name)
 }
 
+/// Forces `path` to carry `container`'s extension (D8): the dialog's filter is
+/// only a hint, and a hand-typed extension must never make a FLAC file look
+/// like a WAV.
+pub fn with_container_extension(path: &Path, container: Container) -> PathBuf {
+    path.with_extension(container.extension())
+}
+
 /// Keeps a track name usable as a file name on all three platforms: path
 /// separators, the Windows-reserved characters and control codes become `_`,
 /// runs of whitespace collapse, and an empty result falls back to `track`.
@@ -999,6 +1006,17 @@ mod tests {
             "FLAC has no float sample format"
         );
         assert_eq!(Container::Wav.bits().len(), 3);
+
+        // D8: the chosen container wins over whatever the user typed.
+        use super::with_container_extension;
+        assert_eq!(
+            with_container_extension(std::path::Path::new("/songs/mix.wav"), Container::Flac),
+            std::path::PathBuf::from("/songs/mix.flac")
+        );
+        assert_eq!(
+            with_container_extension(std::path::Path::new("/songs/mix"), Container::Wav),
+            std::path::PathBuf::from("/songs/mix.wav")
+        );
     }
 
     /// F-059: 16- and 24-bit FLAC decode back sample for sample, and the

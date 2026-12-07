@@ -175,8 +175,8 @@ impl GlitcherZApp {
             return;
         }
         if job.cancelled {
-            // The unfinished file is a partial wav — deleting it is kinder
-            // than leaving a file that looks like a render.
+            // The unfinished file (wav or flac) is partial — deleting it is
+            // kinder than leaving a file that looks like a render.
             let partial = job.path().to_path_buf();
             if !job.outputs().contains(&partial) {
                 let _ = std::fs::remove_file(&partial);
@@ -267,9 +267,10 @@ impl GlitcherZApp {
             ui.set_width(360.0);
             ui.heading("Export Audio");
             ui.label(format!(
-                "{} · {} kHz · stereo wav",
+                "{} · {} kHz · stereo {}",
                 self.export_bits.label(),
-                f64::from(self.export_sample_rate) / 1000.0
+                f64::from(self.export_sample_rate) / 1000.0,
+                self.export_container.extension()
             ));
             ui.add_space(8.0);
             ui.radio_value(
@@ -297,10 +298,29 @@ impl GlitcherZApp {
             // whatever is chosen, so a 96 kHz bounce does not need a 96 kHz
             // device).
             let rates = export_audio::sample_rate_choices(self.engine.info().sample_rate);
+            // F-059 D3/D9: the container decides which depths exist. Switching
+            // to FLAC with 32-bit float selected drops to 24-bit silently —
+            // the radio below would otherwise show an impossible combination.
+            ui.horizontal(|ui| {
+                ui.label("Format");
+                ui.radio_value(
+                    &mut self.export_container,
+                    export_audio::Container::Wav,
+                    export_audio::Container::Wav.label(),
+                );
+                ui.radio_value(
+                    &mut self.export_container,
+                    export_audio::Container::Flac,
+                    export_audio::Container::Flac.label(),
+                );
+            });
+            if !self.export_container.bits().contains(&self.export_bits) {
+                self.export_bits = export_audio::Bits::Int24;
+            }
             ui.horizontal(|ui| {
                 ui.label("Depth");
-                for bits in export_audio::Bits::ALL {
-                    ui.radio_value(&mut self.export_bits, bits, bits.label());
+                for bits in self.export_container.bits() {
+                    ui.radio_value(&mut self.export_bits, *bits, bits.label());
                 }
             });
             ui.horizontal(|ui| {
@@ -348,8 +368,9 @@ impl GlitcherZApp {
         }
         if start {
             let range = self.export_range_choice;
+            let container = self.export_container;
             let format = export_audio::ExportFormat {
-                container: export_audio::Container::Wav,
+                container,
                 sample_rate: self.export_sample_rate,
                 bits: self.export_bits,
             };
@@ -360,10 +381,12 @@ impl GlitcherZApp {
                 .and_then(|p| p.file_stem())
                 .map(|s| s.to_string_lossy().into_owned())
                 .unwrap_or_else(|| "Untitled".to_string());
+            let extension = container.extension();
             if let Some(path) = rfd::FileDialog::new()
-                .set_file_name(format!("{stem}.wav"))
-                .add_filter("Wave", &["wav"])
+                .set_file_name(format!("{stem}.{extension}"))
+                .add_filter(container.label(), &[extension])
                 .save_file()
+                .map(|path| export_audio::with_container_extension(&path, container))
             {
                 let passes = self.export_passes(&path, stems);
                 let pass_count = passes.len();
