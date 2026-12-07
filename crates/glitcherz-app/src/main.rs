@@ -105,10 +105,11 @@ fn render_command(args: &Args, input: &std::path::Path, output: &std::path::Path
     match render_cmd::one_shot(input, output, render_args(args)) {
         Ok(report) => {
             println!(
-                "Rendered {} frames at {} Hz to {}",
+                "Rendered {} frames at {} Hz to {} ({})",
                 report.frames,
                 report.sample_rate,
-                output.display()
+                output.display(),
+                report.container.label()
             );
             ExitCode::SUCCESS
         }
@@ -288,15 +289,16 @@ fn print_usage() {
     println!(
         "Usage:\n  \
          glitcherz [--open <project> [--trust-project]] [--autoplay [--note <0-127>]] [--gain <0.0-1.0>] [--seconds <secs>] [--list-devices]\n  \
-         glitcherz --render <in.glz> <out.wav> [--rate <hz>] [--bits 16|24|32f] [--to <ticks>] [--trust-project]\n  \
-         glitcherz [--open <in.glz> [--trust-project]] (--ops <file|-> | --do <id> [--params <json>])... [--save <out.glz>] [--wav <out.wav>] [--json]\n  \
+         glitcherz --render <in.glz> <out.wav|flac> [--rate <hz>] [--bits 16|24|32f] [--to <ticks>] [--trust-project]\n  \
+         glitcherz [--open <in.glz> [--trust-project]] (--ops <file|-> | --do <id> [--params <json>])... [--save <out.glz>] [--wav <out.wav|flac>] [--json]\n  \
          glitcherz --commands [--open <in.glz>] [--json]\n  \
          glitcherz --mcp [--root <dir>] [--open <in.glz>] [--allow-plugins] [--trust-project]\n\
          Defaults: opens the main window and stays silent.\n\
          Play with the on-screen keyboard or the computer keyboard (A W S E D ..., Z/X to shift octaves); close the window to quit.\n\
          --autoplay holds one note from startup (diagnostic: proves the audio path);\n\
          --seconds auto-closes the window after N seconds (for smoke tests);\n\
-         --render bounces a project to a stereo wav without opening a window (44.1 kHz / 24-bit by default).\n\
+         --render bounces a project to a stereo wav or flac without opening a window; the output\n\
+         extension chooses the container (44.1 kHz / 24-bit by default; flac has no 32-bit float).\n\
          --ops runs a JSON array of {{id, params}} commands (\"-\" reads stdin); --do runs one, in argv order;\n\
          without --open the batch starts from a new project; --save / --wav write the result, and a batch\n\
          that fails writes nothing.\n\

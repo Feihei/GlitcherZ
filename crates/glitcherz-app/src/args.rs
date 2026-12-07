@@ -26,7 +26,8 @@ pub enum Mode {
     ListDevices,
     /// `--commands`: enumerate the command registry.
     Commands,
-    /// `--render <in> <out>`: one-shot project-to-wav, no batch.
+    /// `--render <in> <out>`: one-shot project render; the output extension
+    /// picks wav or flac, no batch.
     Render {
         input: PathBuf,
         output: PathBuf,
@@ -51,7 +52,7 @@ pub struct Args {
     pub seconds: Option<f64>,
     pub list_devices: bool,
     pub help: bool,
-    /// Headless one-shot render: input project + output wav (S0).
+    /// Headless one-shot render: input project + output wav/flac (S0/F-059).
     pub render: Option<(PathBuf, PathBuf)>,
     pub render_rate: u32,
     pub render_bits: Option<String>,
@@ -121,7 +122,7 @@ impl Args {
             if batch {
                 // Guessing from arity ("one path means there is no input
                 // project") is the kind of parsing that bites later.
-                return Err("--render takes its own <in.glz> <out.wav>; \
+                return Err("--render takes its own <in.glz> <out.wav|flac>; \
                      use --wav to render what --open plus --ops produced"
                     .to_string());
             }
@@ -210,7 +211,7 @@ pub fn parse(raw: impl Iterator<Item = String>) -> Args {
                 (Some(input), Some(output)) => {
                     args.render = Some((PathBuf::from(input), PathBuf::from(output)));
                 }
-                _ => fail(&mut args, "--render needs <in.glz> <out.wav>"),
+                _ => fail(&mut args, "--render needs <in.glz> <out.wav|flac>"),
             },
             "--rate" => {
                 if let Some(v) = it.next().and_then(|s| s.parse::<u32>().ok()) {
@@ -257,7 +258,7 @@ pub fn parse(raw: impl Iterator<Item = String>) -> Args {
             },
             "--wav" => match it.next() {
                 Some(path) => args.wav = Some(PathBuf::from(path)),
-                None => fail(&mut args, "--wav needs <out.wav>"),
+                None => fail(&mut args, "--wav needs <out.wav|flac>"),
             },
             "--commands" => args.commands = true,
             "--mcp" => args.mcp = true,

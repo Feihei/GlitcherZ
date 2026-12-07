@@ -127,15 +127,16 @@ pub fn list() -> Value {
         },
         {
             "name": "render_wav",
-            "description": "Render the session document (not the file on disk) to a stereo WAV. \
-                Plugin nodes are rendered without loading the plugin binary unless the server was \
-                started with --allow-plugins; the result's `warnings` names every node affected.",
+            "description": "Render the session document (not the file on disk) to a stereo audio file. \
+                The path extension picks WAV or FLAC. Plugin nodes are rendered without loading the \
+                plugin binary unless the server was started with --allow-plugins; the result's \
+                `warnings` names every node affected.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "path": {"type": "string", "description": "Output wav, relative to the sandbox root."},
+                    "path": {"type": "string", "description": "Output file (.wav or .flac), relative to the sandbox root."},
                     "rate": {"type": "integer", "minimum": 1, "description": "Sample rate in Hz (default 44100)."},
-                    "bits": {"type": "string", "enum": ["16", "24", "32f"], "description": "Bit depth (default 24)."},
+                    "bits": {"type": "string", "enum": ["16", "24", "32f"], "description": "Bit depth (default 24). 32f is WAV-only; FLAC accepts 16 or 24."},
                     "to_ticks": {"type": "integer", "minimum": 1, "description": "Render up to this tick; omit for the whole song."}
                 },
                 "required": ["path"],
@@ -436,6 +437,7 @@ fn render_wav(server: &mut Server, args: &Value) -> Result<ToolResult, String> {
             "path": path.display().to_string(),
             "frames": report.frames,
             "sample_rate": report.sample_rate,
+            "format": report.container.extension(),
             "bits": bits_token(bits),
             "seconds": if report.sample_rate == 0 {
                 0.0

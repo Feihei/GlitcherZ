@@ -1143,11 +1143,13 @@ pub struct RenderReport {
     /// Interleaved stereo frames written.
     pub frames: u32,
     pub sample_rate: u32,
+    /// Container picked from the output extension (F-059).
+    pub container: export_audio::Container,
 }
 
-/// Renders a project file to a single stereo WAV without a window or an
-/// audio device. Returns the number of frames written (read back from the
-/// finished file, which also validates the header).
+/// Renders a project file to a single stereo WAV or FLAC without a window or
+/// an audio device. The output extension chooses the container; the frame
+/// count comes from the writer itself.
 ///
 /// This is the one-shot form (`--render`); a caller that already holds a
 /// document — the CLI's batch runner after applying edits — wants
@@ -1162,7 +1164,7 @@ pub fn render_project_to_wav(
     render_doc_to_wav(&project, output, options)
 }
 
-/// Renders an in-memory document to a single stereo WAV (S4).
+/// Renders an in-memory document to a single stereo WAV or FLAC (S4 / F-059).
 ///
 /// Same assembly and the same `ExportJob` as [`render_project_to_wav`], so the
 /// output is byte-identical for the same document. The only difference is the
@@ -1190,6 +1192,16 @@ pub fn render_doc_to_wav_with(
     if options.sample_rate == 0 {
         return Err("--rate must be greater than zero".to_string());
     }
+    // F-059 D10: the extension decides the container, and FLAC has no float
+    // sample format — reject the combination before any engine work.
+    let container = export_audio::Container::from_path(output)
+        .map_err(|err| format!("{}: {err}", output.display()))?;
+    if container == export_audio::Container::Flac && options.bits == export_audio::Bits::Float32 {
+        return Err(format!(
+            "{}: FLAC supports 16-bit and 24-bit samples, not 32-bit float",
+            output.display()
+        ));
+    }
     let window = match options.end_ticks {
         Some(end) => (0.0, f64::from(end)),
         None => export_audio::ExportRange::FullSong
@@ -1203,7 +1215,7 @@ pub fn render_doc_to_wav_with(
         ));
     }
     let format = export_audio::ExportFormat {
-        container: export_audio::Container::Wav,
+        container,
         sample_rate: options.sample_rate,
         bits: options.bits,
     };
@@ -1236,14 +1248,16 @@ pub fn render_doc_to_wav_with(
         }
     }
     if job.outputs().is_empty() {
-        return Err("render produced no wav (engine or writer failed)".to_string());
+        return Err("render produced no output file (engine or writer failed)".to_string());
     }
-    drop(job); // flushes + closes the wav, releases the plugin guards
-    let reader =
-        hound::WavReader::open(output).map_err(|err| format!("{}: {err}", output.display()))?;
+    // The writer counts per-channel frames for both containers (the old hound
+    // readback cannot read FLAC).
+    let frames = job.frames().min(u64::from(u32::MAX)) as u32;
+    drop(job); // flushes + closes the file, releases the plugin guards
     Ok(RenderReport {
-        frames: reader.duration(),
+        frames,
         sample_rate: options.sample_rate,
+        container,
     })
 }
 
@@ -1931,6 +1945,48 @@ mod tests {
             std::fs::read(&gui_out).expect("read gui")
         );
         for path in [input, cli_out, gui_out] {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+
+    /// F-059 D10: the output extension picks the container, and unsupported
+    /// combinations are rejected before any engine work.
+    #[test]
+    fn headless_render_infers_the_container_from_the_extension() {
+        let project = project_with_note();
+        let input = save_temp(&project, "flac_infer");
+        let flac_out =
+            std::env::temp_dir().join(format!("glitcherz_s0_flac_{}.flac", std::process::id()));
+        let options = RenderOptions {
+            sample_rate: 22_050,
+            bits: export_audio::Bits::Int16,
+            end_ticks: Some(1920),
+            trust_external: true,
+        };
+        let report = render_project_to_wav(&input, &flac_out, options).expect("flac render");
+        assert_eq!(report.container, export_audio::Container::Flac);
+        assert!(report.frames > 0);
+        let bytes = std::fs::read(&flac_out).expect("read flac");
+        assert_eq!(&bytes[..4], b"fLaC");
+
+        // `.flac` + 32-bit float is rejected with a clear message.
+        let float = RenderOptions {
+            bits: export_audio::Bits::Float32,
+            ..options
+        };
+        let err = render_project_to_wav(&input, &flac_out, float).expect_err("32f flac");
+        assert!(err.contains("FLAC supports 16-bit and 24-bit"), "{err}");
+
+        // Unknown / missing extensions are refused too.
+        let aiff =
+            std::env::temp_dir().join(format!("glitcherz_s0_bad_{}.aiff", std::process::id()));
+        let err = render_project_to_wav(&input, &aiff, options).expect_err("aiff");
+        assert!(err.contains("unsupported output extension"), "{err}");
+        let bare = std::env::temp_dir().join(format!("glitcherz_s0_bare_{}", std::process::id()));
+        let err = render_project_to_wav(&input, &bare, options).expect_err("no extension");
+        assert!(err.contains("has no extension"), "{err}");
+
+        for path in [input, flac_out, aiff, bare] {
             let _ = std::fs::remove_file(path);
         }
     }

@@ -1,9 +1,10 @@
 //! The two rendering entry points.
 //!
-//! `--render <in.glz> <out.wav>` is the one-shot form from S0. `--wav <out>`
-//! renders whatever a `--open` + `--ops` batch produced — the *edited*
-//! in-memory document, not the file on disk, which is the whole point of
-//! having a command surface in front of the renderer.
+//! `--render <in.glz> <out>` is the one-shot form from S0; the output
+//! extension picks WAV or FLAC (F-059). `--wav <out>` renders whatever a
+//! `--open` + `--ops` batch produced — the *edited* in-memory document, not
+//! the file on disk, which is the whole point of having a command surface in
+//! front of the renderer.
 
 use std::path::Path;
 
@@ -42,7 +43,7 @@ pub fn parse_bits(raw: Option<&str>) -> Result<Bits, String> {
     }
 }
 
-/// Renders a project file straight to a wav (`--render`).
+/// Renders a project file straight to a wav or flac (`--render`).
 pub fn one_shot(input: &Path, output: &Path, args: RenderArgs<'_>) -> Result<RenderReport, String> {
     render_project_to_wav(input, output, args.options()?)
 }
