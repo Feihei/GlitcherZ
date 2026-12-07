@@ -148,13 +148,21 @@ impl Processor for AudioTrackProcessor {
     }
 }
 
+/// Edge ramp applied to every clip boundary (F-056 D4): a window that starts
+/// or ends on a non-zero sample is a step, and a step is a click. 2 ms is
+/// short enough to leave transients alone and long enough to kill the
+/// discontinuity. A user fade longer than this replaces it
+/// (`max(fade, DECLICK_S)`), never adds to it.
+pub const DECLICK_S: f64 = 0.002;
+
 /// Renders one clip across the block (U11 D1): the wav plays at its native
 /// rate — only a sample-rate conversion — the clip being a trim window into
 /// the source. For output frame `j` the clip's elapsed time is
 /// `(t − start) · sec_per_tick` seconds; outputs outside `[0, source_len)`
 /// contribute nothing (clip boundaries cut mid-block at exactly the right
-/// tick), and reads past the wav tail are silent. RT-safe: linear
-/// interpolation over pre-decoded frames.
+/// tick), and reads past the wav tail are silent. Both window edges ramp
+/// over [`DECLICK_S`] (F-056). RT-safe: linear interpolation over pre-decoded
+/// frames.
 fn render_clip(
     clip: &RtAudioClip,
     t0: f64,
@@ -184,6 +192,12 @@ fn render_clip(
     } else {
         1.0
     };
+    // F-056: both window edges ramp, so a cut never lands on a step. The
+    // reciprocals are hoisted out of the sample loop (no per-sample divide).
+    let ramp_in = DECLICK_S;
+    let ramp_out = DECLICK_S;
+    let inv_in = 1.0 / ramp_in;
+    let inv_out = 1.0 / ramp_out;
     for j in 0..frames {
         let t = t0 + (j as f64 / frames as f64) * dt;
         let elapsed = (t - start) * sec_per_tick;
@@ -209,8 +223,16 @@ fn render_clip(
         };
         let l = a[0] + (b[0] - a[0]) * frac;
         let r = a[1] + (b[1] - a[1]) * frac;
-        out_l[j] += l * gain;
-        out_r[j] += r * gain;
+        let mut edge = gain;
+        if elapsed < ramp_in {
+            edge *= (elapsed * inv_in) as f32;
+        }
+        let tail = len - elapsed;
+        if tail < ramp_out {
+            edge *= (tail * inv_out) as f32;
+        }
+        out_l[j] += l * edge;
+        out_r[j] += r * edge;
     }
 }
 

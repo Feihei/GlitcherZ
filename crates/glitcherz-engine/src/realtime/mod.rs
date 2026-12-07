@@ -110,7 +110,7 @@ pub use atomic::AtomicF32;
 
 pub use arpeggiator::{ARP_DIVISION_COUNT, ArpeggiatorProcessor, MAX_HELD_NOTES};
 pub use audio_track::{
-    AUDIO_CLIP_TRASH_CAPACITY, AudioClipTable, AudioTrackProcessor, RtAudioClip,
+    AUDIO_CLIP_TRASH_CAPACITY, AudioClipTable, AudioTrackProcessor, DECLICK_S, RtAudioClip,
     audio_clip_trash_channel, empty_clip_table,
 };
 pub use automation::{

@@ -13,7 +13,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use glitcherz_engine::realtime::audio_track::{
-    AudioClipTable, AudioTrackProcessor, RtAudioClip, empty_clip_table,
+    AudioClipTable, AudioTrackProcessor, DECLICK_S, RtAudioClip, empty_clip_table,
 };
 use glitcherz_engine::realtime::buffer::AudioBuffer;
 use glitcherz_engine::realtime::context::ProcessContext;
@@ -26,6 +26,8 @@ const BLOCK: usize = 128;
 const DT_TICKS: f64 = 5.12;
 /// Seconds per tick at the base tempo (120 BPM, 960 PPQ).
 const SPT: f64 = 60.0 / (120.0 * 960.0);
+/// Output frames the boundary ramp spans at [`SR`] (F-056: 2 ms = 96).
+const RAMP_FRAMES: usize = (DECLICK_S * SR as f64) as usize;
 
 fn ctx_at(song_ticks: f64) -> ProcessContext {
     ProcessContext {
@@ -121,6 +123,26 @@ fn peak(samples: &[f32]) -> f32 {
     samples.iter().fold(0.0f32, |m, s| m.max(s.abs()))
 }
 
+/// Gain the head ramp applies at output frame `j` (F-056: linear over
+/// [`DECLICK_S`], then unity). Lets read-position assertions keep their exact
+/// expectations while the first 96 frames fade in.
+fn head_ramp(j: usize) -> f32 {
+    (j as f64 / (DECLICK_S * SR as f64)).min(1.0) as f32
+}
+
+/// Samples past the head ramp — the region where the clip plays at full
+/// level, i.e. the part old assertions were written against.
+fn settled(samples: &[f32]) -> &[f32] {
+    &samples[RAMP_FRAMES.min(samples.len())..]
+}
+
+/// Largest jump between two consecutive samples (the click metric).
+fn max_step(samples: &[f32]) -> f32 {
+    samples
+        .windows(2)
+        .fold(0.0f32, |m, w| m.max((w[1] - w[0]).abs()))
+}
+
 // ---------------------------------------------------------------------------
 // Mandatory voice tests (AGENTS.md)
 // ---------------------------------------------------------------------------
@@ -209,9 +231,9 @@ fn flat_clip_plays_at_unit_gain() {
     let mut proc = AudioTrackProcessor::new(one_clip(data, 0.0, 0.0, 1.0, 1.0));
     let out = render(&mut proc, &ctx_at(0.0));
     assert!(
-        out.iter().all(|s| (*s - 1.0).abs() < 2e-3),
-        "constant wav must render at unit amplitude, got {:?}..",
-        &out[..4]
+        settled(&out).iter().all(|s| (*s - 1.0).abs() < 2e-3),
+        "constant wav must render at unit amplitude past the declick, got {:?}..",
+        &out[RAMP_FRAMES..RAMP_FRAMES + 4]
     );
 }
 
@@ -224,7 +246,9 @@ fn native_rate_reads_one_wav_frame_per_output_frame() {
     let mut proc = AudioTrackProcessor::new(one_clip(ramp, 0.0, 0.0, 1.0, 1.0));
     let out = render(&mut proc, &ctx_at(0.0));
     for j in [0usize, 1, 64, 127] {
-        let expect = j as f32 / n as f32;
+        // F-056: the head ramp scales the first frames; divide it out so the
+        // assertion still measures the read position, not the fade shape.
+        let expect = j as f32 / n as f32 * head_ramp(j);
         assert!(
             (out[j] - expect).abs() < 2e-3,
             "frame {j}: expected the native-rate read {expect}, got {}",
@@ -272,16 +296,18 @@ fn mid_clip_start_reads_the_absolute_offset() {
 #[test]
 fn source_offset_selects_the_window_start() {
     // `source_offset` picks where inside the wav the window begins: 0.02 s
-    // is wav frame 960 (ramp slope 1/4096).
+    // is wav frame 960 (ramp slope 1/4096). Read past the head ramp so the
+    // 2 ms declick does not colour the expectation.
     let n = 4096;
     let ramp = load(&ramp_fixture("offset", n));
     let mut proc = AudioTrackProcessor::new(one_clip(ramp, 0.0, 0.02, 0.05, 1.0));
     let out = render(&mut proc, &ctx_at(0.0));
-    let expect = 960.0 / n as f32;
+    let j = RAMP_FRAMES + 4;
+    let expect = (960.0 + j as f32) / n as f32;
     assert!(
-        (out[0] - expect).abs() < 2e-3,
-        "offset must shift the read window, got {}",
-        out[0]
+        (out[j] - expect).abs() < 2e-3,
+        "offset must shift the read window, got {} at frame {j} (want {expect})",
+        out[j]
     );
 }
 
@@ -297,10 +323,13 @@ fn trim_head_keeps_the_content_aligned() {
     let whole_at_cut = render(&mut whole, &ctx_at(96.0));
     let cut_at_cut = render(&mut cut, &ctx_at(96.0));
     for j in [0usize, 1, 32, 64] {
+        // F-056: the trimmed clip's window *starts* here, so its first 96
+        // frames carry the declick ramp; the untrimmed one is already past
+        // 0.05 s and plays flat. Compare with the ramp applied.
+        let expect = whole_at_cut[j] * head_ramp(j);
         assert!(
-            (whole_at_cut[j] - cut_at_cut[j]).abs() < 2e-3,
-            "frame {j}: trim must not shift the material ({} vs {})",
-            whole_at_cut[j],
+            (cut_at_cut[j] - expect).abs() < 2e-3,
+            "frame {j}: trim must not shift the material ({} vs {expect})",
             cut_at_cut[j]
         );
     }
@@ -323,6 +352,72 @@ fn clip_boundaries_cut_exactly() {
     assert!(
         peak(&before_start) < 1e-9,
         "before the start must be silent"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Boundary declick (F-056 D4)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn declick_suppresses_the_head_step() {
+    // The window starts at full amplitude: without the ramp sample 0 would
+    // jump 0 → 1.0, i.e. a click. The head ramp spreads that over 2 ms and
+    // the shape is linear in seconds.
+    let data = load(&flat_fixture("declick-head", 4096));
+    let mut proc = AudioTrackProcessor::new(one_clip(data, 0.0, 0.0, 0.05, 1.0));
+    let out = render(&mut proc, &ctx_at(0.0));
+    assert!(
+        out[0].abs() < 1.0e-6,
+        "frame 0 must start at silence, got {}",
+        out[0]
+    );
+    for (j, s) in out[..RAMP_FRAMES].iter().enumerate() {
+        assert!(
+            (*s - head_ramp(j)).abs() < 2.0e-3,
+            "frame {j}: head ramp shape off (got {s}, want {})",
+            head_ramp(j)
+        );
+    }
+    assert!(
+        max_step(&out) < 1.5 / RAMP_FRAMES as f32,
+        "the step must not exceed one ramp increment, got {}",
+        max_step(&out)
+    );
+}
+
+#[test]
+fn declick_suppresses_the_tail_step() {
+    // Window = 0.05 s = tick 96. The block starting one block earlier is the
+    // last one that sounds; the next starts exactly at the window end. Joined
+    // they must ramp down instead of dropping to zero in one sample.
+    let data = load(&flat_fixture("declick-tail", 8192));
+    let mut proc = AudioTrackProcessor::new(one_clip(data, 0.0, 0.0, 0.05, 1.0));
+    let mut joined = render(&mut proc, &ctx_at(96.0 - DT_TICKS));
+    let end_of_window = *joined.last().expect("block is non-empty");
+    joined.extend(render(&mut proc, &ctx_at(96.0)));
+    assert!(
+        end_of_window.abs() < 2.0e-2,
+        "the last audible sample must already be ramped down, got {end_of_window}"
+    );
+    assert!(
+        max_step(&joined) < 1.5 / RAMP_FRAMES as f32,
+        "no step across the window end, got {}",
+        max_step(&joined)
+    );
+}
+
+#[test]
+fn declick_does_not_touch_a_mid_window_block() {
+    // The ramp keys off the window edge, not the block: a block well inside
+    // the clip stays at unity (no per-block fade-in).
+    let data = load(&flat_fixture("declick-mid", 4096));
+    let mut proc = AudioTrackProcessor::new(one_clip(data, 0.0, 0.0, 1.0, 1.0));
+    let out = render(&mut proc, &ctx_at(20.0));
+    assert!(
+        out.iter().all(|s| (*s - 1.0).abs() < 2e-3),
+        "a mid-window block must not be attenuated, got {:?}..",
+        &out[..4]
     );
 }
 
@@ -366,9 +461,9 @@ fn overlapping_clips_sum() {
     ]));
     let out = render(&mut proc, &ctx_at(0.0));
     assert!(
-        out.iter().all(|s| (*s - 0.75).abs() < 2e-3),
-        "overlapping clips must sum their gains, got {:?}..",
-        &out[..4]
+        settled(&out).iter().all(|s| (*s - 0.75).abs() < 2e-3),
+        "overlapping clips must sum their gains past the declick, got {:?}..",
+        &out[RAMP_FRAMES..RAMP_FRAMES + 4]
     );
 }
 
@@ -378,9 +473,9 @@ fn clip_gain_scales_the_output() {
     let mut proc = AudioTrackProcessor::new(one_clip(data, 0.0, 0.0, 0.05, 0.5));
     let out = render(&mut proc, &ctx_at(0.0));
     assert!(
-        out.iter().all(|s| (*s - 0.5).abs() < 2e-3),
-        "clip gain must scale, got {:?}..",
-        &out[..4]
+        settled(&out).iter().all(|s| (*s - 0.5).abs() < 2e-3),
+        "clip gain must scale past the declick, got {:?}..",
+        &out[RAMP_FRAMES..RAMP_FRAMES + 4]
     );
 }
 
