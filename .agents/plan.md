@@ -368,6 +368,19 @@ Spec：`spec/midi-output.md`（D1–D11 + 验收）。
 - **不做**：插件 MIDI 输出 / thru、块内时间戳、MTC、时钟输入、离线渲染带 MIDI 输出。
 - **状态**：已交付（2026-12-07），M1 / M2 / M3 三个 commit；实施要点见 `implementation.md` F-058。
 
+## FLAC 导出（F-059，2026-12-07 立项）
+
+用户诉求：把 2026-12-06 review 里「导出只有 WAV」的缺口补上，先做无损压缩的 FLAC。
+
+Spec：`spec/flac-export.md`（D1–D12 + 验收）。
+
+- **起因**：`hound` 只写 PCM WAV，`symphonia` 只解不编码；现有 `ExportJob` 的渲染、pass、尾音、取消都已稳定，只缺「样本 → 文件」的另一条写入路径。
+- **编码器**：`flacenc 0.5.1`（纯 Rust / Apache-2.0 / MSRV 1.83），`default-features = false`；用 `encode_fixed_size_frame` 按 4096 帧流式编码，不缓存整曲样本。
+- **范围**：`Container { Wav, Flac }` + `ExportSink` 枚举；FLAC 仅 16 / 24-bit（32f 仍是 WAV 专属）；GUI `Format` 单选与扩展名归一；stem 跟随容器扩展名；headless / CLI / MCP 按输出扩展名推断容器。
+- **不做**：MP3 / AIFF / ALAC / Opus、32-bit float FLAC、标签与封面、后台编码线程、多声道；`--wav` / `render_wav` 名称不改。
+- **门禁**：FLAC 用 `claxon`（dev-only）逐样本回读；WAV 零回归；fmt + clippy `-D warnings` + 全量 test（沙箱外）。
+- **状态**：**已立项（2026-12-07）**，M1 / M2 / M3 未开始。
+
 ## 历史系列索引
 
 已完成系列的细节不再占用本文件；下表保证 spec 里「对应 `plan.md` 某系列」的旧引用仍可解析。按**特性**检索请用 `implementation.md` 的「特性 ID 注册表」（`F-ID` ↔ spec ↔ 原系列），编号规则见 `AGENTS.md`「特性编号（F-ID）」。

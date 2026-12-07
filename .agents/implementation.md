@@ -15,7 +15,7 @@
 - **录音与 headless I/O**：录音、导出、Preferences、CLI、MCP
 - **框架升级与 gotchas**：依赖版本契约、egui 升级、跨平台构建
 - **系列实施补记与交互打磨**：2026-11-11 自 plan.md 归位的系列记录、I 系列
-- **特性 ID 注册表**：`F-001`–`F-055`（新特性先登记再实现）
+- **特性 ID 注册表**：`F-001`–`F-059`（新特性先登记再实现）
 
 ## 特性 ID 注册表
 
@@ -81,6 +81,7 @@
 | F-056 | Audio clip 淡入淡出与边界 declick（clip 字段 + 手柄 + 面板） | ENGINE / EDIT / UI | `audio-fade.md` | ✅ |
 | F-057 | 时间码显示（tick → 秒按 tempo 曲线积分） | MODEL / UI | `timecode.md` | ✅ |
 | F-058 | MIDI 输出（每轨端口 + 24 ppqn 时钟） | MODEL / ENGINE / UI | `midi-output.md` | ✅ |
+| F-059 | FLAC 导出（无损压缩容器 + 流式编码） | IO / UI | `flac-export.md` | 设计中 |
 
 > 无独立 spec 的历史条目（transport / 文件管理 U2 / U10 / U14 / I 系列 / B2 / W3a–c 等）保留字母别名，不做回溯编号；新特性一律先写 spec 再领号。
 
