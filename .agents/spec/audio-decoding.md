@@ -114,7 +114,7 @@ File → MediaSourceStream → Hint(extension) → get_probe().format(...)
 
 ## 8. 边界与明确不做
 
-- **不做**编码器：导出 / 录音仍只写 WAV。
+- **不做**编码器：本 spec 只接解码。录音仍只写 WAV；导出的 FLAC 写入见 `flac-export.md`（F-059），与 symphonia 的解码路径互不相干。
 - **不做**元数据展示（ID3 / Vorbis comment）、封面、专辑信息。
 - **不做**流式解码 / 边播边读：整文件解码进内存，与现有 WAV 语义一致；
   长音频文件的内存占用是已知取舍。

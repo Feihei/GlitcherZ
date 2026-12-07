@@ -379,7 +379,7 @@ Spec：`spec/flac-export.md`（D1–D12 + 验收）。
 - **范围**：`Container { Wav, Flac }` + `ExportSink` 枚举；FLAC 仅 16 / 24-bit（32f 仍是 WAV 专属）；GUI `Format` 单选与扩展名归一；stem 跟随容器扩展名；headless / CLI / MCP 按输出扩展名推断容器。
 - **不做**：MP3 / AIFF / ALAC / Opus、32-bit float FLAC、标签与封面、后台编码线程、多声道；`--wav` / `render_wav` 名称不改。
 - **门禁**：FLAC 用 `claxon`（dev-only）逐样本回读；WAV 零回归；fmt + clippy `-D warnings` + 全量 test（沙箱外）。
-- **状态**：**已立项（2026-12-07）**，M1 / M2 / M3 未开始。
+- **状态**：已交付（2026-12-07），M1 / M2 / M3 三个 commit；实施要点见 `implementation.md` F-059。
 
 ## 历史系列索引
 

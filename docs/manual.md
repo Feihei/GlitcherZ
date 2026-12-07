@@ -73,7 +73,8 @@
 采样播放器 / 鼓机槽位 / 音频片段都读这些格式：WAV、FLAC、MP3、Ogg Vorbis（`.ogg`）、
 M4A（AAC-LC）、AIFF —— 文件选择框的 `Audio` 过滤器就是这份清单。WAV 走原生解码，
 其余格式在载入时一次性解码成内存里的立体声采样；播放按文件自身采样率换算，不做重采样。
-导出与录音**仍然只写 WAV**。Ogg 指 Vorbis（不含 Opus），超过 2 声道的文件会被拒绝。
+录音只写 WAV；导出可选 WAV 或 FLAC（FLAC 为无损压缩，16 / 24-bit）。Ogg 指 Vorbis（不含 Opus），
+超过 2 声道的文件会被拒绝。
 
 - 点行首选中轨道；`Alt` + 点击只选这一个，框选可以多选。
 - 轨道名：右键行首的轨道名 → 就地编辑，`Enter` 确认、`Esc` 取消，清空则回落 `Track N`。
@@ -719,26 +720,32 @@ Nyquist 折回成不合谐的杂音（混叠）。所以引擎为每张表预生
 | :--- | :--- |
 | `Full song` | 从 0 到编曲末尾 |
 | `Song loop` | 只导标尺上启用中的 loop 范围（没画时禁用） |
-| `Depth` | `16-bit` / `24-bit`（默认）/ `32-bit float` |
+| `Format` | `WAV`（默认）/ `FLAC`（无损压缩） |
+| `Depth` | `16-bit` / `24-bit`（默认）/ `32-bit float`；FLAC 只有 16 / 24-bit |
 | `Rate` | 设备当前采样率 + 44.1 / 48 / 88.2 / 96 kHz |
 | `Also write stems` | 混音之后再逐轨渲染，一轨一个文件 |
 
-- 立体声 wav，末尾多渲 1 秒让延迟与混响尾巴收干净。
+- 立体声 wav 或 flac，末尾多渲 1 秒让延迟与混响尾巴收干净。
 - 导出用离线引擎，选 96 kHz 不需要 96 kHz 硬件；音频片段按时长播放，换采样率不变调。
-- stems 的命名是 `<混音文件名>_<轨名>.wav`（未命名轨是 `MIDI 1` / `Audio 1`），重名追加
-  ` 2`、` 3`；非法字符换成 `_`。stem 里保留自动化与 tempo 曲线——那是"这条轨听起来的样子"。
+- 切到 FLAC 时如果当前是 32-bit float，位深自动落到 24-bit；文件扩展名跟随所选格式，
+  手改出别的扩展名会在保存前被改回 `.wav` / `.flac`。
+- stems 的命名是 `<混音文件名>_<轨名>.<扩展名>`（未命名轨是 `MIDI 1` / `Audio 1`），重名追加
+  ` 2`、` 3`；非法字符换成 `_`；扩展名与混音文件一致。stem 里保留自动化与 tempo 曲线——
+  那是"这条轨听起来的样子"。
 - 导出期间编辑文档不影响这次渲染（开始时已快照）。一次只允许一个导出任务。
 - 取消会删掉当前那个没写完的文件，已完成的 pass 保留。
 
 #### 命令行渲染
 
-`glitcherz --render <工程.glz> <输出.wav>` 不开窗口、不打开音频设备，直接在后台把工程渲成
-立体声 wav，适合批量导出、CI 和脚本。可选参数：`--rate <Hz>`（默认 44100）、
-`--bits 16|24|32f`（默认 24）、`--to <tick>`（截止位置，默认整曲）、`--trust-project`
-（允许读取工程文件夹外的媒体 / SoundFont / 波表 / 插件；默认仅内部）。
+`glitcherz --render <工程.glz> <输出>` 不开窗口、不打开音频设备，直接在后台把工程渲成
+立体声文件，适合批量导出、CI 和脚本。**输出扩展名决定容器**：`.wav` 或 `.flac`（大小写不敏感）；
+无扩展名或其它扩展名会直接报错。可选参数：`--rate <Hz>`（默认 44100）、
+`--bits 16|24|32f`（默认 24；FLAC 不接受 32f）、`--to <tick>`（截止位置，默认整曲）、
+`--trust-project`（允许读取工程文件夹外的媒体 / SoundFont / 波表 / 插件；默认仅内部）。
 
 ```bash
 glitcherz --render song.glz song.wav --rate 48000 --bits 16 --to 7680
+glitcherz --render song.glz song.flac --bits 24          # 无损压缩，文件更小
 ```
 
 它和窗口里的 `Export Audio…` **共用同一套离线装配**，所以同样的工程、同样的采样率与位深会
@@ -747,7 +754,7 @@ glitcherz --render song.glz song.wav --rate 48000 --bits 16 --to 7680
 
 #### 命令行：批量命令
 
-`--ops` 与 `--do` 让脚本（或 AI agent）在无窗口状态下**改**工程，而不只是把它转成 wav。
+`--ops` 与 `--do` 让脚本（或 AI agent）在无窗口状态下**改**工程，而不只是把它转成音频。
 命令来自窗口里 `Edit ▸ …` / `Event ▸ MIDI Operations` 用的**同一张注册表**——同一个 id、同一套参数、
 同一份撤销语义，命令行没有任何「隐藏版」。
 
@@ -803,7 +810,7 @@ glitcherz --open song.glz --ops steps.json --save out.glz
 | `--ops <file\|->` | 读一个 JSON 数组，`-` 表示标准输入 |
 | `--do <id>` | 追加一条命令；紧跟其后的 `--params` 给它参数 |
 | `--save <out.glz>` | 全部命令成功后写盘 |
-| `--wav <out.wav>` | 全部命令成功后渲染（可用 `--rate` / `--bits` / `--to`） |
+| `--wav <out.wav\|flac>` | 全部命令成功后渲染（扩展名选容器；可用 `--rate` / `--bits` / `--to`） |
 | `--json` | 把结果输出成单个 JSON 对象，供程序消费 |
 
 四点值得先知道：
@@ -863,7 +870,7 @@ glitcherz --mcp --root ~/Music/glitcherz
 | `project_info` | 只读摘要，字段与 `project_open` 一样 |
 | `commands_list` | 枚举命令（与 `--commands --json` 同一份），含「现在为什么不可用」 |
 | `commands_run` | 按顺序跑一批命令，可 `dry_run`（跑完自动回滚） |
-| `render_wav` | 把**当前内存里的文档**渲成立体声 wav |
+| `render_wav` | 把**当前内存里的文档**渲成立体声 wav 或 flac（`path` 的扩展名决定；结果带 `format`） |
 
 三条边界，全都默认收紧：
 

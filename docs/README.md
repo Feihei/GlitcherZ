@@ -29,7 +29,7 @@ cargo run -p glitcherz-app --release
 | :--- | :--- |
 | `--list-devices` | 打印所有音频输出设备后退出 |
 | `--seconds N` | N 秒后自动关窗（CI 冒烟用） |
-| `--render <in.glz> <out.wav>` | 不开窗口、不占用音频设备，直接把工程渲染成 wav |
+| `--render <in.glz> <out.wav\|flac>` | 不开窗口、不占用音频设备，直接把工程渲染成 wav 或 flac（扩展名决定） |
 | `--commands` | 列出命令行能跑的编辑命令（`--json` 附带菜单 / 快捷键 / 不可用原因） |
 | `--ops <file\|->` / `--do <id>` | 对一份工程按顺序跑一批编辑命令，可配 `--save` / `--wav` |
 | `--mcp` | 把命令面开成 MCP 工具，跑在 stdio 上给 AI 客户端用 |

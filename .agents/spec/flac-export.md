@@ -1,7 +1,7 @@
 # FLAC 导出（无损压缩）
 
 > ID: F-059 · 域: IO / UI
-> 状态：已立项（2026-12-07），未实施
+> 状态：已交付（2026-12-07），M1–M3 三个 commit
 > 关联：`export-audio.md`（U7 / S3c 导出骨架与 `ExportJob`）、`audio-decoding.md`（symphonia 只解不编码）、`cli-commands.md` / `mcp-server.md`（headless 渲染入口）
 
 ## 1. 问题

@@ -81,7 +81,7 @@
 | F-056 | Audio clip 淡入淡出与边界 declick（clip 字段 + 手柄 + 面板） | ENGINE / EDIT / UI | `audio-fade.md` | ✅ |
 | F-057 | 时间码显示（tick → 秒按 tempo 曲线积分） | MODEL / UI | `timecode.md` | ✅ |
 | F-058 | MIDI 输出（每轨端口 + 24 ppqn 时钟） | MODEL / ENGINE / UI | `midi-output.md` | ✅ |
-| F-059 | FLAC 导出（无损压缩容器 + 流式编码） | IO / UI | `flac-export.md` | 设计中 |
+| F-059 | FLAC 导出（无损压缩容器 + 流式编码） | IO / UI | `flac-export.md` | M1–M3 ✅ |
 
 > 无独立 spec 的历史条目（transport / 文件管理 U2 / U10 / U14 / I 系列 / B2 / W3a–c 等）保留字母别名，不做回溯编号；新特性一律先写 spec 再领号。
 
@@ -1960,3 +1960,17 @@ plan.md 此后只保留未完成项与活跃系列；下列系列的实施记录
 - **UI**：走带栏新增 `MIDI` 菜单（`Output…` / `All Notes Off`）。`midi_out::sync_midi_out` 每帧把文档推导成 `(port, tracks)` 路由，与上次应用值比对后才动 hub；`bindings_of()` 是纯函数（同端口多轨合并、`Some("")` 视为未绑定）。对话框里换端口 / 勾时钟都是一步 undo（`MIDI Out` / `MIDI Clock`）。
 - **测试**：编码逐字节（note / CC / 弯音三态 / 压力 / 音色切换 / `0xF8` `0xFA` `0xFB` `0xFC`）、掩码门禁（未绑定不入队、解绑立即生效）、力度量化（`0.0` 仍发 1）、时钟栅格（1 秒 = 48 脉冲、全部落在 40 tick 整数倍）、通道传播（sequencer 与 block 两层）、走带消息（Start / Stop / AllNotesOff / 按音高 off）、绑定推导三态、worker 回执（空列表往返、未知端口按名报告）。
 - **门禁**：`cargo fmt --all` / `cargo clippy --workspace --all-targets -D warnings` 干净；`cargo test --workspace` = 1539 passed / 0 failed（沙箱外）。
+
+#### FLAC 导出（F-059，2026-12-07 交付）
+
+- **容器**：`Container { Wav, Flac }` + `ExportFormat { container, sample_rate, bits }`（原 `WavFormat` 改名）。容器是显式字段，GUI 单选决定，headless 由输出扩展名决定；`Container::bits()` 让 FLAC 只暴露 16 / 24-bit。
+- **写入器**：`ExportSink` 枚举（`Wav(hound::WavWriter)` / `Flac(FlacSink)`），`write_block(&[f32], Bits)` + 消费式 `finalize()`；WAV 分支逐样本编码与改动前一致，`ExportJob` 的 pass / 尾音 / flush / 取消状态机不动。
+- **流式 FLAC**：`FlacSink` 用 4096 帧 × 2 声道 `i32` 累加缓冲，满帧调 `flacenc::encode_fixed_size_frame` → `Frame::write(ByteSink)` → `write_all`；不足一帧的余量在 finalize 单独编码（渲染块固定 128 帧，余量必为 128 的倍数，≥ FLAC 最小块 16）。不缓存整曲样本。
+- **头部**：打开时写 `Stream::new(sample_rate, 2, bits)`（`fLaC` + STREAMINFO，`total_samples = 0`）；每帧后 `stream_info_mut().update_frame_info(&frame)` 累积 min/max 块与帧大小、total；finalize 时把 `Stream` 重新序列化后 `seek(0)` 覆盖同一长度的头部。MD5 保持 0（未知），min/max frame size 由帧统计填入。
+- **编码配置**：`flacenc = { version = "0.5.1", default-features = false }`（关 `par` / `log`），`Encoder::default()` 后 `block_size = 4096`、`multithread = false`；纯 Rust、无 FFI/unsafe。dev-only `claxon 0.4.3` 只用于 roundtrip 测试。
+- **位深约束**：FLAC 仅 16 / 24-bit。GUI 切到 FLAC 时 32f 自动落 24-bit；headless `.flac` + 32f 在装配引擎前直接报错（`FLAC supports 16-bit and 24-bit samples, not 32-bit float`）。
+- **GUI**：`Format` 单选（`WAV` / `FLAC`）在 `Depth` 上方，深度按容器过滤；标题行显示 `24-bit · 48 kHz · stereo flac`；保存对话框按容器给默认名与 filter，选中后 `with_container_extension` 强制改扩展名；stem 名从混音文件扩展名推导（`stem_path` 不再硬编码 `.wav`）；取消删除当前未完成文件（wav / flac 同一逻辑）。
+- **headless / CLI / MCP**：`render_doc_to_wav_with` 用 `Container::from_path`（大小写不敏感）推断容器，无扩展名 / 未知扩展名报错并列出支持项；`RenderReport` 增加 `container`，帧数改由 `ExportJob` 的写入计数提供（FLAC 无法用 hound 回读）；CLI 打印容器；MCP `render_wav` 结果 JSON 增加 `"format": "wav" | "flac"`，工具名与 `--wav` 保持不变。
+- **错误**：新增 `ExportError`（`thiserror`）包住 io / hound / flacenc 配置、编码、bitstream 错误，以及未知 / 缺失扩展名与不支持的位深组合；创建失败仍是状态栏报错、不产生 job。
+- **测试**：16 / 24-bit FLAC 用 `claxon` 逐样本回读（4096 帧整块 + 384 帧余量）且校验 `fLaC` 魔数、采样率、声道、位深与 STREAMINFO `total_samples`；32f FLAC 在开文件前被拒；扩展名推断与未知 / 缺失扩展名报错；`with_container_extension` 与 stem 扩展名；WAV 多 pass 测试断言不变。
+- **门禁**：`cargo fmt --all` / `cargo clippy --workspace --all-targets -D warnings` 干净；`cargo test --workspace -- --test-threads=1` = 1543 passed / 0 failed / 11 ignored（沙箱外；并行跑时 MIDI 端口与全局分配审计两个既有测试偶发超时/计数抖动，串行稳定通过）。
