@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
 use rtrb::Consumer;
 
+use crate::midi_output::{MidiOutKind, MidiOutTap};
 use crate::realtime::atomic::AtomicF32;
 use crate::realtime::automation::MAX_AUTO_TRACKS;
 use crate::realtime::capture::CaptureTap;
@@ -23,15 +24,24 @@ use crate::realtime::voice::RecycledNode;
 /// mutably twice (P0, spec `roll-multiclip.md` D14).
 struct GraphSink<'a> {
     graph: &'a mut RtGraph,
+    /// F-058: hardware MIDI output, fed from the same scheduled events — the
+    /// graph and the wire must never disagree about what a track played.
+    midi_out: &'a mut MidiOutTap,
 }
 
 impl SequencerSink for GraphSink<'_> {
-    fn note(&mut self, track: usize, event: NoteEvent) {
+    fn note(&mut self, track: usize, channel: u8, event: NoteEvent) {
         self.graph.track_note(track, event);
+        self.midi_out.note(track, channel, event);
     }
 
     fn ctrl(&mut self, track: usize, ctrl: RtCtrl) {
         self.graph.track_ctrl(track, ctrl);
+        self.midi_out.ctrl(track, ctrl);
+    }
+
+    fn clock(&mut self, _tick: f64) {
+        self.midi_out.clock();
     }
 }
 
@@ -157,6 +167,9 @@ pub struct BlockRunner {
     /// control thread. Off by default; the offline export engine never turns
     /// it on.
     capture: CaptureTap,
+    /// Hardware MIDI output tap (F-058): pushes the scheduled events into a
+    /// lock-free ring. Disabled (no producer) when the engine has no hub.
+    midi_out: MidiOutTap,
     feedback: Feedback,
     played_samples: u64,
 }
@@ -180,6 +193,7 @@ impl BlockRunner {
         midi_trash: rtrb::Producer<Box<crate::realtime::sequencer::MidiClipTable>>,
         control_trash: rtrb::Producer<Box<crate::realtime::sequencer::ControlClipTable>>,
         capture: CaptureTap,
+        midi_out: MidiOutTap,
         feedback: Feedback,
     ) -> Self {
         Self {
@@ -205,6 +219,7 @@ impl BlockRunner {
             metronome: Metronome::new(sample_rate),
             click: vec![0.0; fixed_block.max(1)],
             capture,
+            midi_out,
             feedback,
             played_samples: 0,
         }
@@ -312,9 +327,12 @@ impl BlockRunner {
         //    precision). Split field borrows so sequencer and graph can be
         //    mutable at the same time.
         let Self {
-            sequencer, graph, ..
+            sequencer,
+            graph,
+            midi_out,
+            ..
         } = self;
-        sequencer.advance(&ctx, &mut GraphSink { graph });
+        sequencer.advance(&ctx, &mut GraphSink { graph, midi_out });
 
         // 5. The node graph processes one block (topological order: sum inputs → process in place → master output).
         let levels: GraphLevels = self.graph.process_block(&ctx);
@@ -552,6 +570,7 @@ impl BlockRunner {
                 // released first (by pitch), then the graph sweeps the rest.
                 self.release_pending_notes();
                 self.graph.panic();
+                self.midi_out.all_notes_off();
             }
         }
     }
@@ -560,8 +579,11 @@ impl BlockRunner {
     /// (pitch-matched release; see [`Sequencer::take_pending_offs`]). RT-safe.
     fn release_pending_notes(&mut self) {
         for (track, slots) in self.sequencer.take_pending_offs().into_iter().enumerate() {
-            for (_, note) in slots.into_iter().flatten() {
+            for (_, note, channel) in slots.into_iter().flatten() {
                 self.graph.track_note(track, NoteEvent::Off { note });
+                // F-058: the same pitch-matched release goes to the hardware,
+                // otherwise a stopped note rings on the device.
+                self.midi_out.note(track, channel, NoteEvent::Off { note });
             }
         }
     }
@@ -569,44 +591,59 @@ impl BlockRunner {
     fn apply_sequencer_command(&mut self, cmd: SequencerCommand) {
         match cmd {
             SequencerCommand::Play => {
+                // F-058 D8: a run from the top is `Start`; resuming mid-song
+                // is `Continue` — slaved gear distinguishes the two.
+                let from_top = self.sequencer.position_ticks() <= f64::EPSILON;
+                // Release the previous run's still-pending notes **by pitch**
+                // (see `take_pending_offs`) *before* `play()` clears the table —
+                // release after the call and there is nothing left to release.
+                self.release_pending_notes();
                 self.sequencer.play();
+                self.midi_out.transport(if from_top {
+                    MidiOutKind::Start
+                } else {
+                    MidiOutKind::Continue
+                });
                 // The click re-anchors to the play position: starting exactly
                 // on a beat fires that beat (the bar-one downbeat), a resume
                 // mid-beat waits for the next one.
                 self.metronome.resync(&self.sequencer);
-                // Release the previous run's still-pending notes **by pitch**
-                // (see `take_pending_offs`), then a blanket off for the
-                // built-in chain — clearing manual notes that may still be
-                // held, avoiding overlap with sequencer voices.
-                self.release_pending_notes();
+                // Then a blanket off for the built-in chain — clearing manual
+                // notes that may still be held, avoiding overlap with sequencer
+                // voices. A blanket `Off { note: 0 }` alone never reaches a
+                // pitch-matching plugin, which is why the pass above exists.
                 self.graph.note_off_all();
             }
             SequencerCommand::Stop => {
-                self.sequencer.stop();
-                self.metronome.resync(&self.sequencer);
-                // Same pitch-matched release: a blanket `Off { note: 0 }`
-                // alone never reaches a pitch-matching plugin (Dexed), whose
-                // sounding notes then hang forever.
+                // Same pitch-matched release as Play, and for the same reason:
+                // it has to run before `stop()` empties the pending table.
                 self.release_pending_notes();
+                self.sequencer.stop();
+                self.midi_out.transport(MidiOutKind::Stop);
+                self.midi_out.all_notes_off();
+                self.metronome.resync(&self.sequencer);
                 self.graph.note_off_all();
             }
             SequencerCommand::Pause => {
                 // U1: the position stays (resume via Play); sounding notes
                 // still fall silent — same release semantics as Stop.
-                self.sequencer.pause();
-                self.metronome.resync(&self.sequencer);
                 self.release_pending_notes();
+                self.sequencer.pause();
+                self.midi_out.transport(MidiOutKind::Stop);
+                self.midi_out.all_notes_off();
+                self.metronome.resync(&self.sequencer);
                 self.graph.note_off_all();
             }
             SequencerCommand::Seek(ticks) => {
                 // U1: nothing scheduled relative to the old position may
                 // fire at the new one (the sequencer clears its pending
-                // offs); sounding notes release like a transport jump.
+                // offs); sounding notes release like a transport jump. As
+                // with Stop, the release has to come before the clear.
+                self.release_pending_notes();
                 self.sequencer.seek(ticks);
                 // A seek silently lands wherever the user clicked: the beat
                 // it happened to cross must not click.
                 self.metronome.resync(&self.sequencer);
-                self.release_pending_notes();
                 self.graph.note_off_all();
             }
             SequencerCommand::SetLoopRange {
@@ -690,10 +727,57 @@ mod tests {
     const SR: f32 = 44_100.0;
 
     /// Test harness: returns (runner, command sender, structure update sender,
-    /// feedback handle, graph compiler).
+    /// feedback handle, graph compiler) with a **disabled** MIDI-out tap.
     fn make_runner(
         fixed_block: usize,
         out_channels: usize,
+    ) -> (
+        BlockRunner,
+        Producer<EngineCommand>,
+        Producer<GraphUpdate>,
+        Feedback,
+        GraphCompiler,
+    ) {
+        let (runner, tx, graph_tx, feedback, compiler) = build_runner(
+            fixed_block,
+            out_channels,
+            crate::midi_output::MidiOutTap::disabled(),
+        );
+        (runner, tx, graph_tx, feedback, compiler)
+    }
+
+    /// Same harness, but the runner writes into a real MIDI-out ring: returns
+    /// the consumer so a test can assert what would have gone out on the wire.
+    #[allow(clippy::type_complexity)]
+    fn make_runner_with_midi_out(
+        fixed_block: usize,
+        out_channels: usize,
+    ) -> (
+        BlockRunner,
+        Producer<EngineCommand>,
+        Producer<GraphUpdate>,
+        Feedback,
+        GraphCompiler,
+        rtrb::Consumer<crate::midi_output::MidiOutEvent>,
+        std::sync::Arc<std::sync::atomic::AtomicU32>,
+    ) {
+        let (producer, consumer) = rtrb::RingBuffer::new(256);
+        let enabled = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0xFFFF));
+        let tap = crate::midi_output::MidiOutTap::new(
+            producer,
+            enabled.clone(),
+            std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
+        );
+        let (runner, tx, graph_tx, feedback, compiler) =
+            build_runner(fixed_block, out_channels, tap);
+        (runner, tx, graph_tx, feedback, compiler, consumer, enabled)
+    }
+
+    fn build_runner(
+        fixed_block: usize,
+        out_channels: usize,
+        midi_out: crate::midi_output::MidiOutTap,
     ) -> (
         BlockRunner,
         Producer<EngineCommand>,
@@ -728,6 +812,7 @@ mod tests {
             midi_trash_tx,
             control_trash_tx,
             crate::realtime::capture::CaptureTap::detached(),
+            midi_out,
             feedback.clone(),
         );
         (runner, tx, graph_tx, feedback, compiler)
@@ -952,6 +1037,97 @@ mod tests {
             clips: Box::new(clips),
         })
         .expect("queue not full");
+    }
+
+    /// F-058: what the sequencer schedules for a track also reaches the
+    /// hardware ring, with the clip's channel intact, and stop mirrors its
+    /// release plus a blanket all-notes-off.
+    #[test]
+    fn midi_out_mirrors_scheduled_notes_and_transport() {
+        use crate::midi_output::MidiOutKind;
+
+        let (mut runner, mut tx, mut structure_tx, _feedback, _compiler, mut midi_rx, _enabled) =
+            make_runner_with_midi_out(128, 2);
+
+        // One note on channel 3 — the wire must carry 0x93, not 0x90.
+        let mut clip = RtMidiClip {
+            span_ticks: TICKS_PER_BAR,
+            length_ticks: TICKS_PER_BAR,
+            ..RtMidiClip::default()
+        };
+        clip.push(RtNote {
+            start_ticks: 0,
+            length_ticks: TICKS_PER_STEP,
+            note: 60,
+            channel: 3,
+            velocity: 100,
+        });
+        let mut clips = empty_midi_clip_table();
+        clips[0] = clip;
+        structure_tx
+            .push(GraphUpdate::SetMidiClips {
+                track: 0,
+                clips: Box::new(clips),
+            })
+            .expect("queue not full");
+        let _ = &mut tx;
+
+        let mut send = |cmd: SequencerCommand| {
+            runner_side_tx(&mut tx, cmd);
+        };
+        send(SequencerCommand::SetBpm(120.0));
+        send(SequencerCommand::Play);
+
+        let mut out = vec![0.0f32; 512];
+        runner.render_interleaved(&mut out);
+
+        let mut seen = Vec::new();
+        while let Ok(event) = midi_rx.pop() {
+            seen.push(event);
+        }
+        assert!(
+            seen.iter()
+                .any(|e| e.kind == MidiOutKind::Start && e.is_global()),
+            "a run from the top must send Start: {seen:?}"
+        );
+        assert!(
+            seen.iter().any(|e| e.track == 0
+                && e.channel == 3
+                && e.kind
+                    == MidiOutKind::NoteOn {
+                        note: 60,
+                        velocity: 100
+                    }),
+            "the scheduled note must reach the wire on its own channel: {seen:?}"
+        );
+
+        runner_side_tx(&mut tx, SequencerCommand::Stop);
+        runner.render_interleaved(&mut out);
+        let mut after = Vec::new();
+        while let Ok(event) = midi_rx.pop() {
+            after.push(event);
+        }
+        assert!(
+            after.iter().any(|e| e.kind == MidiOutKind::Stop),
+            "stop must reach the hardware: {after:?}"
+        );
+        assert!(
+            after.iter().any(|e| e.kind == MidiOutKind::AllNotesOff),
+            "stop must flush the ports: {after:?}"
+        );
+        assert!(
+            after
+                .iter()
+                .any(|e| e.channel == 3 && e.kind == MidiOutKind::NoteOff { note: 60 }),
+            "the pending note must be released by pitch on its own channel: {after:?}"
+        );
+    }
+
+    /// `SequencerCommand` needs the engine's command queue, which the harness
+    /// hands out as a producer.
+    fn runner_side_tx(tx: &mut Producer<EngineCommand>, cmd: SequencerCommand) {
+        tx.push(EngineCommand::Sequencer(cmd))
+            .expect("queue not full");
     }
 
     #[test]

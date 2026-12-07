@@ -2665,6 +2665,7 @@ mod tests {
             midi_trash_tx,
             control_trash_tx,
             glitcherz_engine::realtime::CaptureTap::detached(),
+            glitcherz_engine::midi_output::MidiOutTap::disabled(),
             feedback.clone(),
         );
 

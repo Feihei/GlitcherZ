@@ -273,7 +273,7 @@ mod tests {
     struct NullSink;
 
     impl SequencerSink for NullSink {
-        fn note(&mut self, _track: usize, _event: NoteEvent) {}
+        fn note(&mut self, _track: usize, _channel: u8, _event: NoteEvent) {}
     }
 
     /// A playing sequencer at `bpm`, advanced in 128-frame blocks at 48 kHz.

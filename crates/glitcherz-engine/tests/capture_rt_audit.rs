@@ -141,6 +141,7 @@ fn make_runner() -> (
         midi_trash_tx,
         control_trash_tx,
         CaptureTap::new(capture_tx, overflow),
+        glitcherz_engine::midi_output::MidiOutTap::disabled(),
         feedback,
     );
     (runner, tx, graph_tx, capture_rx)

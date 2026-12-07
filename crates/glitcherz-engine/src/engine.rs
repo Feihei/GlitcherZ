@@ -171,6 +171,9 @@ pub struct AudioEngine {
     /// backend lost. Written from the stream's error callback (never the data
     /// callback) and drained by the UI via [`AudioEngine::take_stream_error`].
     stream_error: Arc<Mutex<Option<String>>>,
+    /// Hardware MIDI output (F-058): `None` on an offline engine and when the
+    /// worker thread could not start. The UI opens ports through it.
+    midi_output: Option<crate::midi_output::MidiOutputHub>,
 }
 
 impl AudioEngine {
@@ -221,6 +224,33 @@ impl AudioEngine {
             control_tx,
             capture_overflow.clone(),
         );
+        // F-058 hardware MIDI output: the audio thread gets the producer and
+        // the published binding flags, the hub gets the consumer and owns every
+        // `midir` object on its own thread. A hub that cannot start only costs
+        // the feature — the DAW still runs.
+        let (midi_out_tx, midi_out_rx) =
+            rtrb::RingBuffer::new(crate::midi_output::MIDI_OUT_QUEUE_CAPACITY);
+        let midi_out_enabled = Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let midi_out_clock = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let midi_out_dropped = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let midi_out = crate::midi_output::MidiOutTap::new(
+            midi_out_tx,
+            midi_out_enabled.clone(),
+            midi_out_clock.clone(),
+            midi_out_dropped.clone(),
+        );
+        let midi_output = match crate::midi_output::MidiOutputHub::new(
+            midi_out_rx,
+            midi_out_enabled,
+            midi_out_clock,
+            midi_out_dropped,
+        ) {
+            Ok(hub) => Some(hub),
+            Err(err) => {
+                log::warn!("MIDI output unavailable: {err}");
+                None
+            }
+        };
         // Boxed on purpose: `BlockRunner` is ~50 KB (the graph carries a fixed
         // per-node event buffer table), and cpal's `build_output_stream` passes
         // the callback closure by value through a stack of generic
@@ -242,6 +272,7 @@ impl AudioEngine {
             midi_trash_tx,
             control_trash_tx,
             capture,
+            midi_out,
             feedback.clone(),
         ));
 
@@ -316,6 +347,7 @@ impl AudioEngine {
                 out_channels: stream_config.channels,
                 buffer_frames: config.buffer_size,
             },
+            midi_output,
             input,
             input_error,
             stream_error,
@@ -370,6 +402,9 @@ impl AudioEngine {
                 control_tx,
                 capture_overflow.clone(),
             ),
+            // Offline rendering never sends MIDI: nothing can wait for a
+            // device that is not part of the render (F-058 D10).
+            crate::midi_output::MidiOutTap::disabled(),
             feedback.clone(),
         ));
         Ok(Self {
@@ -385,6 +420,7 @@ impl AudioEngine {
             capture_overflow,
             compiler,
             offline_runner: Some(runner),
+            midi_output: None,
             feedback,
             info: AudioEngineInfo {
                 device_name: "offline".to_string(),
@@ -433,6 +469,13 @@ impl AudioEngine {
     /// enabled.
     pub fn command_sender(&self) -> CommandSender {
         self.commands.clone()
+    }
+
+    /// Hardware MIDI output (F-058), or `None` on an offline engine / when the
+    /// worker thread could not start. The UI opens ports through it and reads
+    /// the drop counter from it.
+    pub fn midi_output(&mut self) -> Option<&mut crate::midi_output::MidiOutputHub> {
+        self.midi_output.as_mut()
     }
 
     /// Peak level of the most recent audio block (max of both channels,

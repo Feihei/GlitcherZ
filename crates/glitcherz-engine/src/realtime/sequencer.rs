@@ -201,12 +201,18 @@ impl RtCtrl {
 /// closures — lets both kinds reach the graph through **one** `&mut` borrow,
 /// which two closures capturing the same graph could not do.
 pub trait SequencerSink {
-    /// Note on/off for `track`.
-    fn note(&mut self, track: usize, event: NoteEvent);
+    /// Note on/off for `track`. `channel` is the clip note's MIDI channel
+    /// (0..=15): the internal graph addresses instruments by track and ignores
+    /// it, but hardware MIDI output (F-058) must send it on the wire.
+    fn note(&mut self, track: usize, channel: u8, event: NoteEvent);
 
     /// Controller event for `track` (default: dropped, so note-only sinks stay
     /// single-method implementations).
     fn ctrl(&mut self, _track: usize, _ctrl: RtCtrl) {}
+
+    /// One MIDI clock pulse at absolute tick `tick` (F-058 D8: 24 per quarter
+    /// note). Default: dropped — only the hardware output cares.
+    fn clock(&mut self, _tick: f64) {}
 }
 
 /// Audio-thread-side representation of a piano-roll note (mirrors `glitcherz_model::Note`).
@@ -430,9 +436,11 @@ pub struct Sequencer {
     audition_start_ticks: u32,
     audition_end_ticks: u32,
     /// Per-track pending NoteOffs (absolute sample position where the length
-    /// ends + note), several slots per track so a chord's notes each keep
-    /// their own off (a single slot orphans all but the last note).
-    pending_offs: [[Option<(u64, u8)>; MAX_PENDING_OFFS_PER_TRACK]; MAX_MIDI_TRACKS],
+    /// ends + note + MIDI channel), several slots per track so a chord's notes
+    /// each keep their own off (a single slot orphans all but the last note).
+    /// The channel rides along for hardware MIDI output (F-058): the internal
+    /// graph ignores it, the wire needs it.
+    pending_offs: [[Option<(u64, u8, u8)>; MAX_PENDING_OFFS_PER_TRACK]; MAX_MIDI_TRACKS],
     /// Recording monitor mute (R6 D29): bit `n` set = track `n`'s sequenced
     /// note-ons are dropped. Note-offs still fire (they were scheduled before
     /// the mask changed), so flipping the mask never leaves a hanging voice.
@@ -660,7 +668,7 @@ impl Sequencer {
     /// RT-safe.
     pub fn take_pending_offs(
         &mut self,
-    ) -> [[Option<(u64, u8)>; MAX_PENDING_OFFS_PER_TRACK]; MAX_MIDI_TRACKS] {
+    ) -> [[Option<(u64, u8, u8)>; MAX_PENDING_OFFS_PER_TRACK]; MAX_MIDI_TRACKS] {
         std::mem::replace(
             &mut self.pending_offs,
             [[None; MAX_PENDING_OFFS_PER_TRACK]; MAX_MIDI_TRACKS],
@@ -934,9 +942,9 @@ impl Sequencer {
         //    keeping each track's handoff clean).
         for (track, slots) in self.pending_offs.iter_mut().enumerate() {
             for pending in slots.iter_mut() {
-                if let Some((time, note)) = *pending {
+                if let Some((time, note, channel)) = *pending {
                     if time < block_start + ctx.frames as u64 {
-                        sink.note(track, NoteEvent::Off { note });
+                        sink.note(track, channel, NoteEvent::Off { note });
                         *pending = None;
                     }
                 }
@@ -981,6 +989,7 @@ impl Sequencer {
                         sink,
                     );
                 }
+                self.emit_clocks(t, seg_end, sink);
                 budget -= (seg_end - t).min(budget);
                 if seg_end >= aue {
                     stop_at_end = true;
@@ -1011,6 +1020,7 @@ impl Sequencer {
                         sink,
                     );
                 }
+                self.emit_clocks(t, seg_end, sink);
                 budget -= (seg_end - t).min(budget);
                 t = if seg_end >= le { ls } else { seg_end };
             } else {
@@ -1039,6 +1049,7 @@ impl Sequencer {
                         sink,
                     );
                 }
+                self.emit_clocks(t, seg_end, sink);
                 budget -= (seg_end - t).min(budget);
                 t = seg_end;
                 if stop_at_end {
@@ -1055,6 +1066,15 @@ impl Sequencer {
             // Keep the pending offs: they drain in the following blocks and
             // release the arrangement's last notes.
             self.playing = false;
+        }
+    }
+
+    /// Emits one MIDI clock pulse per 24 ppqn grid point inside `[t0, t1)`
+    /// (F-058 D8). Absolute grid indices, so a long song never accumulates
+    /// drift; the sink decides whether anyone is listening.
+    fn emit_clocks(&self, t0: f64, t1: f64, sink: &mut dyn SequencerSink) {
+        for tick in crate::midi_output::clock_ticks_in(t0, t1) {
+            sink.clock(tick);
         }
     }
 
@@ -1140,15 +1160,16 @@ impl Sequencer {
                     && !muted
                 {
                     for slot in pending.iter_mut() {
-                        if let Some((_, pending_note)) = *slot
+                        if let Some((_, pending_note, _)) = *slot
                             && pending_note == note.note
                         {
                             *slot = None;
-                            sink.note(track, NoteEvent::Off { note: note.note });
+                            sink.note(track, note.channel, NoteEvent::Off { note: note.note });
                         }
                     }
                     sink.note(
                         track,
+                        note.channel,
                         NoteEvent::On {
                             note: note.note,
                             velocity,
@@ -1166,6 +1187,7 @@ impl Sequencer {
                         block_start,
                         samples_per_tick,
                         note.note,
+                        note.channel,
                     );
                 }
                 // Every instance at or after the window start. A looping clip
@@ -1192,15 +1214,20 @@ impl Sequencer {
                         // leaving the old voice hanging forever on
                         // pitch-matching plugins. Release it first instead.
                         for slot in pending.iter_mut() {
-                            if let Some((_, pending_note)) = *slot {
+                            if let Some((_, pending_note, _)) = *slot {
                                 if pending_note == note.note {
                                     *slot = None;
-                                    sink.note(track, NoteEvent::Off { note: note.note });
+                                    sink.note(
+                                        track,
+                                        note.channel,
+                                        NoteEvent::Off { note: note.note },
+                                    );
                                 }
                             }
                         }
                         sink.note(
                             track,
+                            note.channel,
                             NoteEvent::On {
                                 note: note.note,
                                 velocity,
@@ -1218,6 +1245,7 @@ impl Sequencer {
                             block_start,
                             samples_per_tick,
                             note.note,
+                            note.channel,
                         );
                     }
                     if !looping {
@@ -1240,12 +1268,13 @@ impl Sequencer {
 /// table and the pending-off table as disjoint borrows. RT-safe.
 #[allow(clippy::too_many_arguments)]
 fn set_pending_off(
-    slots: &mut [Option<(u64, u8)>; MAX_PENDING_OFFS_PER_TRACK],
+    slots: &mut [Option<(u64, u8, u8)>; MAX_PENDING_OFFS_PER_TRACK],
     off_tick: f64,
     t0: f64,
     block_start: u64,
     samples_per_tick: f64,
     note: u8,
+    channel: u8,
 ) {
     let offset_samples = ((off_tick - t0) * samples_per_tick).max(1.0);
     let at = block_start + offset_samples as u64;
@@ -1254,7 +1283,7 @@ fn set_pending_off(
     let mut target = None;
     for (i, slot) in slots.iter().enumerate() {
         match slot {
-            Some((_, held)) if *held == note => {
+            Some((_, held, _)) if *held == note => {
                 target = Some(i);
                 break;
             }
@@ -1262,7 +1291,7 @@ fn set_pending_off(
             _ => {}
         }
     }
-    slots[target.unwrap_or(0)] = Some((at, note));
+    slots[target.unwrap_or(0)] = Some((at, note, channel));
 }
 
 #[cfg(test)]
@@ -1308,7 +1337,7 @@ mod tests {
     }
 
     impl SequencerSink for VecSink<'_> {
-        fn note(&mut self, track: usize, event: NoteEvent) {
+        fn note(&mut self, track: usize, _channel: u8, event: NoteEvent) {
             self.notes.push((track, event));
         }
 
@@ -1345,6 +1374,77 @@ mod tests {
     /// Advances `blocks` blocks and collects only controller events.
     fn run_ctrls(seq: &mut Sequencer, blocks: usize) -> Vec<(usize, RtCtrl)> {
         run_both(seq, 0, blocks).1
+    }
+
+    /// F-058 D8: 24 clock pulses per quarter note on the absolute tick grid,
+    /// contiguous across block boundaries (no duplicate, no gap).
+    #[test]
+    fn midi_clock_tiles_the_transport_at_24_ppqn() {
+        struct Clocks(Vec<f64>);
+        impl SequencerSink for Clocks {
+            fn note(&mut self, _track: usize, _channel: u8, _event: NoteEvent) {}
+            fn clock(&mut self, tick: f64) {
+                self.0.push(tick);
+            }
+        }
+
+        // 120 BPM: one second is two quarters, so 48 pulses. 375 blocks × 128
+        // frames = 48 000 frames = exactly 1920 ticks; the pulse at 1920 is
+        // the next second's first, so it is not counted here.
+        let mut seq = Sequencer::new(SR);
+        seq.set_bpm(120.0);
+        seq.play();
+        let mut sink = Clocks(Vec::new());
+        let mut pos = 0u64;
+        for _ in 0..375 {
+            seq.advance(&ctx(pos), &mut sink);
+            pos += BLOCK as u64;
+        }
+
+        assert_eq!(sink.0.len(), 48, "2 quarters × 24 pulses");
+        for (index, tick) in sink.0.iter().enumerate() {
+            let expected = index as f64 * 40.0;
+            assert!(
+                (tick - expected).abs() < 1e-9,
+                "pulse {index} must sit on the 40-tick grid: {tick} vs {expected}"
+            );
+        }
+    }
+
+    /// F-058: the sink sees the clip's MIDI channel, which the internal graph
+    /// ignores but the wire needs.
+    #[test]
+    fn scheduled_notes_carry_their_midi_channel() {
+        struct Channels(Vec<(usize, u8, u8)>);
+        impl SequencerSink for Channels {
+            fn note(&mut self, track: usize, channel: u8, event: NoteEvent) {
+                if let NoteEvent::On { note, .. } = event {
+                    self.0.push((track, channel, note));
+                }
+            }
+        }
+
+        let mut seq = Sequencer::new(SR);
+        seq.set_bpm(120.0);
+        place(
+            &mut seq,
+            0,
+            0,
+            384,
+            384,
+            &[RtNote {
+                start_ticks: 0,
+                length_ticks: 96,
+                note: 60,
+                channel: 3,
+                velocity: 100,
+            }],
+        );
+        seq.play();
+
+        let mut sink = Channels(Vec::new());
+        seq.advance(&ctx(0), &mut sink);
+        assert_eq!(sink.0, vec![(0, 3, 60)], "channel 3 must survive the sink");
     }
 
     fn clip_note(start: u32, length: u32, note: u8) -> RtNote {
@@ -1539,7 +1639,7 @@ mod tests {
     fn clip_ctrls_precede_notes_in_the_same_block() {
         struct Order(Vec<&'static str>);
         impl SequencerSink for Order {
-            fn note(&mut self, _track: usize, _event: NoteEvent) {
+            fn note(&mut self, _track: usize, _channel: u8, _event: NoteEvent) {
                 self.0.push("note");
             }
 
@@ -1615,7 +1715,11 @@ mod tests {
 
         // take_pending_offs yields the real note number and clears the slot.
         let drained = seq.take_pending_offs();
-        let notes: Vec<u8> = drained[0].iter().flatten().map(|(_, note)| *note).collect();
+        let notes: Vec<u8> = drained[0]
+            .iter()
+            .flatten()
+            .map(|(_, note, _)| *note)
+            .collect();
         assert_eq!(notes, vec![60], "pending off must carry note 60");
         assert!(
             seq.take_pending_offs()[0].iter().all(|slot| slot.is_none()),

@@ -46,6 +46,9 @@ pub mod host_gate;
 /// Hardware MIDI input (R3): port enumeration, connections and the
 /// driver-thread callbacks. Control-side only — never on the audio path.
 pub mod midi_input;
+/// Hardware MIDI output (F-058): a lock-free tap for the audio thread and a
+/// worker thread that owns every `midir` connection.
+pub mod midi_output;
 pub mod realtime;
 pub mod sample;
 pub mod sf2;
@@ -61,6 +64,10 @@ pub use engine::{
     AudioEngine, AudioEngineInfo, CommandSender, EngineError, OutputConfig, available_outputs,
 };
 pub use midi_input::{MidiInputError, MidiInputHub, MidiInputStats, MidiTarget};
+pub use midi_output::{
+    MidiOutEvent, MidiOutKind, MidiOutTap, MidiOutputError, MidiOutputHub,
+    encode as encode_midi_out,
+};
 pub use realtime::{WavetableBank, wavetable_preview_bank};
 pub use sample::{AUDIO_FILE_EXTENSIONS, SampleData, SampleError, SampleLibrary, StereoFrame};
 pub use sf2::{Sf2Error, Sf2Library, Sf2Preset};
