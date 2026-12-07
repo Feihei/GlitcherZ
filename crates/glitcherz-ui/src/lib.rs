@@ -52,6 +52,7 @@ use glitcherz_engine::realtime::{
     empty_clip_table, empty_midi_clip_table, mode_value as curve_mode_value, wavetable_preview,
 };
 use glitcherz_engine::{MidiTarget, Sf2Library, Sf2Preset};
+use glitcherz_engine::{WavetableBank, WavetableError, load_wavetable};
 use glitcherz_model::{
     ArpeggiatorParams, AutoParam, AutoPoint, CableKind, ChannelParam, ControlClip, ControlTrack,
     CtrlKind, CurveData, CurveInterp, CurveMapParams, DEFAULT_KEYBOARD_OCTAVE, EffectParams,
@@ -2006,6 +2007,9 @@ pub struct GlitcherZApp {
     /// decoded `Arc<SampleData>`. Every sample instrument shares it, so
     /// reinstall / undo / document reload never re-reads a wav.
     sample_library: SampleLibrary,
+    /// Decoded user wavetable banks (F-043): resolved path → immutable bank.
+    /// No LRU by design — the feature does not do cache eviction.
+    wavetable_banks: HashMap<PathBuf, Arc<WavetableBank>>,
     /// Embedded plugin editor state (spec `plugin-gui.md` §4): `Some` while
     /// a CLAP instrument editor is open for a document node. Closed when the
     /// guard retires, the panel target changes, or the user toggles it off.
@@ -2326,6 +2330,7 @@ impl GlitcherZApp {
             sf2_preset_names: HashMap::new(),
             blocking_job: None,
             sample_library: SampleLibrary::new(),
+            wavetable_banks: HashMap::new(),
             plugin_editor: None,
             plugin_editor_wants_open: false,
             editor_user_open: false,

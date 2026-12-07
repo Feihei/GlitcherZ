@@ -61,6 +61,7 @@ pub use engine::{
     AudioEngine, AudioEngineInfo, CommandSender, EngineError, OutputConfig, available_outputs,
 };
 pub use midi_input::{MidiInputError, MidiInputHub, MidiInputStats, MidiTarget};
+pub use realtime::{WavetableBank, wavetable_preview_bank};
 pub use sample::{AUDIO_FILE_EXTENSIONS, SampleData, SampleError, SampleLibrary, StereoFrame};
 pub use sf2::{Sf2Error, Sf2Library, Sf2Preset};
 pub use wavetable_import::{LoadedWavetable, WavetableError, load_wavetable};

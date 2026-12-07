@@ -612,6 +612,26 @@ impl GlitcherZApp {
         Ok(SampleVoiceProcessor::new(data, sample_rate))
     }
 
+    /// Resolves a user wavetable path through the session cache (F-043).
+    /// Control thread only; a missing or invalid file leaves the caller to
+    /// fall back to the built-in bank.
+    pub(crate) fn obtain_wavetable_bank(
+        &mut self,
+        path: &str,
+    ) -> Result<Arc<WavetableBank>, WavetableError> {
+        let resolved = self.project().resolve_media_path(path);
+        if let Some(bank) = self.wavetable_banks.get(&resolved) {
+            return Ok(Arc::clone(bank));
+        }
+        let loaded = load_wavetable(&resolved)?;
+        if let Some(warning) = loaded.warning {
+            log::warn!("Wavetable {path}: {warning}");
+        }
+        self.wavetable_banks
+            .insert(resolved, Arc::clone(&loaded.bank));
+        Ok(loaded.bank)
+    }
+
     /// Builds a drum kit processor from the document's slots (W1, spec
     /// `drum-kit.md` K9): every slot decodes through the shared sample
     /// cache; a broken file only silences that slot. An empty (or fully

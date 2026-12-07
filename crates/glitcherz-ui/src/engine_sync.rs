@@ -328,6 +328,9 @@ impl GlitcherZApp {
             return;
         }
         self.node_map.insert(doc_id, engine_id);
+        if info.wavetable_fallback {
+            self.set_message("Wavetable file missing — using the built-in bank".to_string());
+        }
         if let Some(meter) = info.meter {
             self.effect_meters.insert(doc_id, meter);
         }

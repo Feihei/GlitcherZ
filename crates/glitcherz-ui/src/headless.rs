@@ -37,6 +37,10 @@ pub(crate) trait Media {
     ) -> DrumKitProcessor;
 
     fn audio_data(&mut self, resolved: &Path) -> Result<Arc<SampleData>, SampleError>;
+
+    /// Decoded user wavetable bank (F-043). The built-in bank is supplied by
+    /// `WavetableProcessor::new` when this returns an error.
+    fn wavetable_bank(&mut self, stored: &str) -> Result<Arc<WavetableBank>, WavetableError>;
 }
 
 /// Resolves a project-relative media path (mirrors
@@ -80,6 +84,10 @@ impl Media for AppMedia<'_> {
 
     fn audio_data(&mut self, resolved: &Path) -> Result<Arc<SampleData>, SampleError> {
         self.0.sample_library.load(resolved)
+    }
+
+    fn wavetable_bank(&mut self, stored: &str) -> Result<Arc<WavetableBank>, WavetableError> {
+        self.0.obtain_wavetable_bank(stored)
     }
 }
 
@@ -156,6 +164,11 @@ impl Media for FreshMedia {
     fn audio_data(&mut self, resolved: &Path) -> Result<Arc<SampleData>, SampleError> {
         self.samples.load(resolved)
     }
+
+    fn wavetable_bank(&mut self, stored: &str) -> Result<Arc<WavetableBank>, WavetableError> {
+        let resolved = self.resolve(stored);
+        Ok(load_wavetable(&resolved)?.bank)
+    }
 }
 
 /// Session-only bookkeeping a live install needs after spawning a node.
@@ -172,6 +185,9 @@ pub(crate) struct SpawnInfo {
     pub clap: Option<(Vec<ClapParamInfo>, HashMap<u32, f64>)>,
     /// VST3 parameter list + current values, live only.
     pub vst3: Option<(Vec<Vst3ParamInfo>, HashMap<u32, f64>)>,
+    /// A custom table path failed to resolve; live installs show a fallback
+    /// hint (F-043 D5). Offline renders only log it.
+    pub wavetable_fallback: bool,
 }
 
 pub(crate) struct Spawned {
@@ -450,8 +466,25 @@ fn spawn_instrument<M: Media>(
             }
             (Box::new(processor), None)
         }
-        VoiceSpec::Wavetable { params, .. } => {
+        VoiceSpec::Wavetable { params, custom } => {
             let mut processor = WavetableProcessor::new(sr);
+            // F-043: a resolved user table becomes the 5th frame. A broken
+            // path keeps the document intact and falls back to the built-in
+            // bank, exactly like a missing sample or SoundFont.
+            if let Some(table) = custom
+                && !table.path.is_empty()
+            {
+                match media.wavetable_bank(&table.path) {
+                    Ok(bank) => processor = processor.with_bank(bank),
+                    Err(err) => {
+                        log::warn!(
+                            "Failed to load wavetable '{}': {err}; using the built-in bank",
+                            table.path
+                        );
+                        info.wavetable_fallback = true;
+                    }
+                }
+            }
             // Same split as the other built-in engines.
             if !policy.live() {
                 for (id, value) in crate::wavetable_param_values(params) {

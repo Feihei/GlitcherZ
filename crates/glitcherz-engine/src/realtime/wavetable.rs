@@ -23,6 +23,7 @@
 //! a `&'static` slice.
 
 use std::f32::consts::TAU;
+use std::sync::Arc;
 use std::sync::OnceLock;
 
 use crate::realtime::buffer::AudioBuffer;
@@ -286,10 +287,11 @@ impl WavetableBank {
     }
 }
 
-/// The process-wide built-in bank. Built on first use, never freed.
-fn bank() -> &'static WavetableBank {
-    static BANK: OnceLock<WavetableBank> = OnceLock::new();
-    BANK.get_or_init(|| WavetableBank::fill(&builtin_spectra()))
+/// The process-wide built-in bank. Built on first use, never freed; nodes
+/// take a cheap `Arc` clone instead of copying the tables.
+fn bank() -> &'static Arc<WavetableBank> {
+    static BANK: OnceLock<Arc<WavetableBank>> = OnceLock::new();
+    BANK.get_or_init(|| Arc::new(WavetableBank::fill(&builtin_spectra())))
 }
 
 /// Lowest band-limited level whose harmonic ceiling still fits under Nyquist.
@@ -395,7 +397,7 @@ fn configure(voice: &mut Voice, ratio: f32, sample_rate: f32) {
 ///   `RtGraph::note_off_all`.
 pub struct WavetableProcessor {
     sample_rate: f32,
-    bank: &'static WavetableBank,
+    bank: Arc<WavetableBank>,
     voices: [Voice; MAX_VOICES],
     scratch: AudioBuffer,
     /// Per-sample smoothed `position`, refreshed once per block and shared by
@@ -423,7 +425,7 @@ impl WavetableProcessor {
         };
         Self {
             sample_rate,
-            bank: bank(),
+            bank: Arc::clone(bank()),
             voices: std::array::from_fn(|_| Voice::new(sample_rate)),
             scratch: AudioBuffer::new(1, SCRATCH_FRAMES),
             positions: vec![0.0; SCRATCH_FRAMES],
@@ -436,6 +438,15 @@ impl WavetableProcessor {
             pitch_ratio: 1.0,
             levels_dirty: true,
         }
+    }
+
+    /// Replaces the read-only bank with a user table (F-043).
+    ///
+    /// Control-side builder: call before the processor enters the graph so
+    /// the audio thread only ever sees an immutable `Arc` it never clones.
+    pub fn with_bank(mut self, bank: Arc<WavetableBank>) -> Self {
+        self.bank = bank;
+        self
     }
 
     /// Number of voices that have not reached Idle yet. RT-safe.
@@ -624,7 +635,7 @@ impl Processor for WavetableProcessor {
         let output_gain = self.gain;
         let pitch_target = self.pitch_ratio;
         let pitch_coeff = pitch_coefficient(self.sample_rate);
-        let bank = self.bank;
+        let bank = &self.bank;
         let Self {
             voices,
             scratch,
@@ -643,7 +654,7 @@ impl Processor for WavetableProcessor {
                     mono,
                     pitch_target,
                     pitch_coeff,
-                    bank,
+                    bank.as_ref(),
                     &positions[..rendered],
                 );
             }
@@ -820,13 +831,15 @@ pub fn preview_waveform_bank(position: f32, out: &mut [f32], bank: &WavetableBan
 #[cfg(test)]
 mod tests {
     use super::{
-        FRAMES, MAX_VOICES, MIP_LEVELS, WavetableProcessor, preview_waveform, select_level,
+        FRAMES, MAX_VOICES, MIP_LEVELS, WavetableBank, WavetableProcessor, preview_waveform,
+        preview_waveform_bank, select_level,
     };
     use crate::realtime::buffer::AudioBuffer;
     use crate::realtime::commands::{NoteEvent, ParamId};
     use crate::realtime::context::ProcessContext;
     use crate::realtime::processor::Processor;
     use std::f32::consts::TAU;
+    use std::sync::Arc;
 
     const SR: f32 = 48_000.0;
     const BLOCK: usize = 128;
@@ -925,6 +938,39 @@ mod tests {
         source.note_event(note_on(note, 1.0));
         let out = render(&mut source, blocks_for(0.6));
         window(&out, 0.1, 0.5).to_vec()
+    }
+
+    /// F-043: `with_bank` makes the imported cycle the fifth frame, reachable
+    /// at `position = 1`, and the built-in frames stay untouched.
+    #[test]
+    fn custom_bank_reaches_the_fifth_frame() {
+        let cycle: Vec<f32> = (0..256)
+            .map(|i| (TAU * 3.0 * i as f32 / 256.0).sin())
+            .collect();
+        let bank = Arc::new(WavetableBank::from_cycle(&cycle));
+        assert_eq!(bank.frames(), FRAMES + 1);
+
+        let mut custom = WavetableProcessor::new(SR).with_bank(Arc::clone(&bank));
+        set(&mut custom, ParamId::WavetablePosition, 1.0);
+        custom.note_event(note_on(A3, 1.0));
+        let rendered = render(&mut custom, blocks_for(0.6));
+        let heard = window(&rendered, 0.1, 0.5);
+        let f0 = crate::realtime::note_to_frequency(A3);
+        assert!(
+            goertzel(heard, 3.0 * f0) > goertzel(heard, f0) * 4.0,
+            "the imported third-harmonic cycle should dominate at 3·f0"
+        );
+
+        let mut preview = [0.0f32; 128];
+        preview_waveform_bank(1.0, &mut preview, &bank);
+        assert!(
+            preview.iter().any(|v| v.abs() > 0.1),
+            "the inspector preview must read the custom frame"
+        );
+        assert!(
+            rms(&steady(A3, 1.0)) > 1e-4,
+            "the built-in square frame must still sound"
+        );
     }
 
     #[test]
