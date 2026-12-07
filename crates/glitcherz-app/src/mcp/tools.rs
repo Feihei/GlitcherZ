@@ -267,6 +267,8 @@ fn summary(server: &Server) -> Value {
         "dirty": server.session.is_dirty(),
         "undo_depth": server.session.undo_history().len(),
         "plugin_nodes": plugin_nodes(project).len(),
+        "external_refs": project.external_refs().len(),
+        "trusted": server.trust_project,
     })
 }
 
@@ -411,7 +413,7 @@ fn render_wav(server: &mut Server, args: &Value) -> Result<ToolResult, String> {
         sample_rate: optional_u32(args, "rate")?.unwrap_or(44_100),
         bits,
         end_ticks: optional_u32(args, "to_ticks")?,
-        trust_external: true,
+        trust_external: server.trust_project,
     };
     let policy = if server.allow_plugins {
         SpawnPolicy::Offline
@@ -501,6 +503,7 @@ mod tests {
         std::fs::create_dir_all(&root).expect("create root");
         Server::new(
             super::super::sandbox::Sandbox::new(&root).expect("sandbox"),
+            false,
             false,
         )
     }

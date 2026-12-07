@@ -70,6 +70,9 @@ pub struct Args {
     pub root: Option<PathBuf>,
     /// Let the MCP server load CLAP / VST3 binaries (off by default).
     pub allow_plugins: bool,
+    /// F-042: allow the opened / rendered project to read external media,
+    /// SoundFonts, wavetables and plugins (off by default).
+    pub trust_project: bool,
     /// Argument parsing error (reported before anything starts).
     pub error: Option<String>,
 }
@@ -160,6 +163,7 @@ pub fn parse(raw: impl Iterator<Item = String>) -> Args {
         mcp: false,
         root: None,
         allow_plugins: false,
+        trust_project: false,
         error: None,
     };
     let mut it = raw;
@@ -262,6 +266,7 @@ pub fn parse(raw: impl Iterator<Item = String>) -> Args {
                 None => fail(&mut args, "--root needs a directory"),
             },
             "--allow-plugins" => args.allow_plugins = true,
+            "--trust-project" => args.trust_project = true,
             "--json" => args.json = true,
             "--help" | "-h" => args.help = true,
             other => eprintln!("Ignoring unknown argument: {other} (see --help for usage)"),
@@ -305,6 +310,15 @@ mod tests {
                 output: PathBuf::from("out.wav"),
             }
         );
+    }
+
+    /// F-042: external project references are blocked unless the operator
+    /// explicitly opts in.
+    #[test]
+    fn trust_project_is_opt_in() {
+        assert!(!parse_args(&["--open", "in.glz"]).trust_project);
+        assert!(parse_args(&["--open", "in.glz", "--trust-project"]).trust_project);
+        assert!(parse_args(&["--render", "in.glz", "out.wav", "--trust-project"]).trust_project);
     }
 
     #[test]

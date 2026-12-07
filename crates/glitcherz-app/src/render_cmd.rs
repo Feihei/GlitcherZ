@@ -16,6 +16,9 @@ pub struct RenderArgs<'a> {
     pub rate: u32,
     pub bits: Option<&'a str>,
     pub end_ticks: Option<u32>,
+    /// F-042: `--trust-project`; external project references stay blocked
+    /// by default.
+    pub trust_project: bool,
 }
 
 impl RenderArgs<'_> {
@@ -24,7 +27,7 @@ impl RenderArgs<'_> {
             sample_rate: self.rate,
             bits: parse_bits(self.bits)?,
             end_ticks: self.end_ticks,
-            trust_external: true,
+            trust_external: self.trust_project,
         })
     }
 }
@@ -64,10 +67,12 @@ mod tests {
             rate: 22_050,
             bits: Some("16"),
             end_ticks: Some(1920),
+            trust_project: true,
         };
         let options = args.options().unwrap();
         assert_eq!(options.sample_rate, 22_050);
         assert_eq!(options.bits, Bits::Int16);
         assert_eq!(options.end_ticks, Some(1920));
+        assert!(options.trust_external);
     }
 }

@@ -28,6 +28,9 @@ pub struct Server {
     pub(super) session: Session,
     pub(super) sandbox: Sandbox,
     pub(super) allow_plugins: bool,
+    /// F-042: external project references may be read. Fixed at startup so a
+    /// client can never elevate it through a tool call.
+    pub(super) trust_project: bool,
     /// Where the current document came from / where a pathless save goes.
     pub(super) source: Option<PathBuf>,
     /// Set by `shutdown`; the loop exits after answering.
@@ -35,11 +38,12 @@ pub struct Server {
 }
 
 impl Server {
-    pub(super) fn new(sandbox: Sandbox, allow_plugins: bool) -> Self {
+    pub(super) fn new(sandbox: Sandbox, allow_plugins: bool, trust_project: bool) -> Self {
         Self {
             session: Session::new(Project::default()),
             sandbox,
             allow_plugins,
+            trust_project,
             source: None,
             stop: false,
         }
@@ -125,7 +129,12 @@ impl Server {
 
 /// Serves the protocol on stdio until stdin closes. Returns the exit code
 /// (spec §3, S5-D18).
-pub fn run(root: &std::path::Path, allow_plugins: bool, open: Option<&std::path::Path>) -> u8 {
+pub fn run(
+    root: &std::path::Path,
+    allow_plugins: bool,
+    trust_project: bool,
+    open: Option<&std::path::Path>,
+) -> u8 {
     let sandbox = match Sandbox::new(root) {
         Ok(sandbox) => sandbox,
         Err(err) => {
@@ -133,7 +142,7 @@ pub fn run(root: &std::path::Path, allow_plugins: bool, open: Option<&std::path:
             return 2;
         }
     };
-    let mut server = Server::new(sandbox, allow_plugins);
+    let mut server = Server::new(sandbox, allow_plugins, trust_project);
     if let Some(path) = open
         && let Err(err) = server.preload(&path.display().to_string())
     {
@@ -142,9 +151,10 @@ pub fn run(root: &std::path::Path, allow_plugins: bool, open: Option<&std::path:
     }
     // Operator-facing, on stderr: MCP clients only parse stdout.
     eprintln!(
-        "glitcherz mcp: root {}, plugins {}, {} commands",
+        "glitcherz mcp: root {}, plugins {}, external refs {}, {} commands",
         server.sandbox.root().display(),
         if allow_plugins { "enabled" } else { "disabled" },
+        if trust_project { "trusted" } else { "blocked" },
         glitcherz_command::command_specs().len(),
     );
 
@@ -184,7 +194,7 @@ mod tests {
     fn server() -> Server {
         let root = std::env::temp_dir().join(format!("glitcherz_s5_mcp_{}", std::process::id()));
         std::fs::create_dir_all(&root).expect("create root");
-        Server::new(Sandbox::new(&root).expect("sandbox"), false)
+        Server::new(Sandbox::new(&root).expect("sandbox"), false, false)
     }
 
     fn json_of(line: &str) -> Value {

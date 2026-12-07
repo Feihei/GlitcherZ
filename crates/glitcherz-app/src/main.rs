@@ -81,6 +81,7 @@ fn gui(args: &Args) -> ExitCode {
         auto_play_note: args.autoplay.then_some(args.note),
         auto_close_after: args.seconds.map(|s| Duration::from_secs_f64(s.max(0.0))),
         open_path: args.open.clone(),
+        trust_project: args.trust_project,
     };
 
     if let Err(err) = glitcherz_ui::run(engine, ui_config) {
@@ -95,6 +96,7 @@ fn render_args(args: &Args) -> render_cmd::RenderArgs<'_> {
         rate: args.render_rate,
         bits: args.render_bits.as_deref(),
         end_ticks: args.render_to,
+        trust_project: args.trust_project,
     }
 }
 
@@ -215,7 +217,12 @@ fn batch_command(args: &Args) -> ExitCode {
             }
         };
         // The *edited* document, not the one on disk (S4-D6).
-        match glitcherz_ui::headless::render_doc_to_wav(session.project(), path, options) {
+        match glitcherz_ui::headless::render_doc_to_wav_with(
+            session.project(),
+            path,
+            options,
+            glitcherz_ui::headless::SpawnPolicy::Offline,
+        ) {
             Ok(rendered) => {
                 report.render = Some(batch::RenderInfo {
                     path: path.display().to_string(),
@@ -257,7 +264,12 @@ fn mcp_command(args: &Args) -> ExitCode {
         .clone()
         .or_else(|| std::env::current_dir().ok())
         .unwrap_or_else(|| std::path::PathBuf::from("."));
-    ExitCode::from(mcp::run(&root, args.allow_plugins, args.open.as_deref()))
+    ExitCode::from(mcp::run(
+        &root,
+        args.allow_plugins,
+        args.trust_project,
+        args.open.as_deref(),
+    ))
 }
 
 fn failure_message(failure: &batch::Failure) -> String {
@@ -275,11 +287,11 @@ fn to_json(value: &serde_json::Value) -> String {
 fn print_usage() {
     println!(
         "Usage:\n  \
-         glitcherz [--open <project>] [--autoplay [--note <0-127>]] [--gain <0.0-1.0>] [--seconds <secs>] [--list-devices]\n  \
-         glitcherz --render <in.glz> <out.wav> [--rate <hz>] [--bits 16|24|32f] [--to <ticks>]\n  \
-         glitcherz [--open <in.glz>] (--ops <file|-> | --do <id> [--params <json>])... [--save <out.glz>] [--wav <out.wav>] [--json]\n  \
+         glitcherz [--open <project> [--trust-project]] [--autoplay [--note <0-127>]] [--gain <0.0-1.0>] [--seconds <secs>] [--list-devices]\n  \
+         glitcherz --render <in.glz> <out.wav> [--rate <hz>] [--bits 16|24|32f] [--to <ticks>] [--trust-project]\n  \
+         glitcherz [--open <in.glz> [--trust-project]] (--ops <file|-> | --do <id> [--params <json>])... [--save <out.glz>] [--wav <out.wav>] [--json]\n  \
          glitcherz --commands [--open <in.glz>] [--json]\n  \
-         glitcherz --mcp [--root <dir>] [--open <in.glz>] [--allow-plugins]\n\
+         glitcherz --mcp [--root <dir>] [--open <in.glz>] [--allow-plugins] [--trust-project]\n\
          Defaults: opens the main window and stays silent.\n\
          Play with the on-screen keyboard or the computer keyboard (A W S E D ..., Z/X to shift octaves); close the window to quit.\n\
          --autoplay holds one note from startup (diagnostic: proves the audio path);\n\
@@ -292,6 +304,8 @@ fn print_usage() {
          --mcp serves that same command surface as MCP tools over stdio: one JSON-RPC object per\n\
          line, nothing but protocol on stdout, every client-supplied path confined to --root\n\
          (default: the current directory), and plugin binaries not loaded unless --allow-plugins.\n\
+         --trust-project lets an opened / rendered project read media, SoundFonts, wavetables and\n\
+         plugins outside its own folder; without it those references stay blocked and are reported.\n\
          Exit codes: 0 ok, 1 engine or window failure, 2 bad arguments, 3 project or render failure, 4 command failed."
     );
 }

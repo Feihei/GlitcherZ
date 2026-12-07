@@ -1153,6 +1153,9 @@ pub struct UiConfig {
     pub auto_close_after: Option<Duration>,
     /// Project file to load at startup (`--open`).
     pub open_path: Option<PathBuf>,
+    /// F-042: the startup `--open` may read external references. Without it,
+    /// an external-reference project waits for the in-app trust dialog.
+    pub trust_project: bool,
 }
 
 /// UI state saved via eframe persisted storage (`persistence` feature).
@@ -2414,6 +2417,9 @@ impl GlitcherZApp {
             // Startup (`--open`): run it inline. There is no window to update
             // yet, so the blocking banner would buy nothing — and opening
             // here keeps the first painted frame the real project.
+            // F-042: only `--trust-project` pre-authorizes external refs; the
+            // in-app dialog (M3) handles the rest.
+            app.trust_external = config.trust_project;
             app.do_open_now(path);
         }
         // R3: one backend enumeration at startup so a project that already
