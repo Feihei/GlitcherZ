@@ -908,6 +908,8 @@ pub(crate) fn audio_clip_table<M: Media>(
                     source_len: clip.source_len,
                     data,
                     gain: clip.gain,
+                    fade_in_s: clip.fade_in_s,
+                    fade_out_s: clip.fade_out_s,
                     // B2: a muted clip keeps its slot (index correspondence
                     // with the document's clip order) and loses only sound.
                     muted: clip.muted,

@@ -143,6 +143,8 @@ fn table_with(data: &Arc<SampleData>, start: f64, len: f64) -> AudioClipTable {
         data: Arc::clone(data),
         gain: 1.0,
         muted: false,
+        fade_in_s: 0.0,
+        fade_out_s: 0.0,
     });
     table[1] = Some(RtAudioClip {
         start_ticks: start + 200.0,
@@ -151,6 +153,8 @@ fn table_with(data: &Arc<SampleData>, start: f64, len: f64) -> AudioClipTable {
         data: Arc::clone(data),
         gain: 0.5,
         muted: false,
+        fade_in_s: 0.0,
+        fade_out_s: 0.0,
     });
     table
 }

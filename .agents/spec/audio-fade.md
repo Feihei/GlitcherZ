@@ -35,7 +35,7 @@
 | D2 | **语义相对播放窗口**：fade 从 `source_offset` 起算、到 `source_offset + source_len` 结束，不是文件绝对时间。头/尾裁剪后 fade 值不变（跟着可见窗口走），不需要迁移。 |
 | D3 | **形状**：线性幅度，`in = min(1, elapsed / fade_in)`、`out = min(1, (len - elapsed) / fade_out)`，两者相乘。`fade_in + fade_out > span` 时中间到不了 1.0（自然成三角），不做额外 clamp——行为可预期，且短 clip 用长 fade 本就该有过渡。 |
 | D4 | **无条件 declick**：`DECLICK_S = 0.002`（2 ms），实现为 `effective = max(fade_s, DECLICK_S)`，不新增分支。旧工程因此只在首尾 2 ms 有差异，这正是修复目标。 |
-| D5 | **RT 形态**：`RtAudioClip` 增 `fade_in_s` / `fade_out_s`（已在控制线程 fold 过 declick），`render_clip` 在循环外算一次倒数，循环内两次比较 + 两次乘。零分配、零锁、无分支爆炸；表仍由 `headless::audio_clip_table` 在控制线程构造。 |
+| D5 | **RT 形态**：`RtAudioClip` 增 `fade_in_s` / `fade_out_s`（原样携带用户值），`render_clip` 用 `max(fade, DECLICK_S)` 折叠 declick，倒数在循环外算一次，循环内两次比较 + 两次乘。零分配、零锁；表仍由 `headless::audio_clip_table` 在控制线程构造。字段非有限值（外部构造的 `RtAudioClip`）按 declick 处理，不 panic。 |
 | D6 | **校验**：`validate` 只拒 NaN / 负值；编辑侧把 fade clamp 到 `[0, span_sec]`（面板与拖拽同一套 clamp），`source_len` 缩短后残留的超长 fade 由 D3 的乘法自然收敛。 |
 | D7 | **时间轴手柄**：音频 clip 顶部两角各一个 fade 三角；命中带为 clip 顶部 8 px，且**优先于边缘 trim 抓取**（否则顶部角落永远只能裁）。拖拽水平位置 = fade 长度（`tick_delta × sec_per_tick`），`clamp [0, span_sec]`；窄 clip（宽度 < 3 × `EDGE_GRAB`）不出手柄，改用属性面板。 |
 | D8 | **undo**：拖拽用 `begin_param_edit` / `commit_param_edit(key = "clip-fade")` / `end_param_edit`，与推子手势同一套合并；一次拖拽一步 undo，未改变不记录。 |

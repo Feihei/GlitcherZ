@@ -108,6 +108,8 @@ fn one_clip(data: Arc<SampleData>, start: f64, offset: f64, len: f64, gain: f32)
         data,
         gain,
         muted: false,
+        fade_in_s: 0.0,
+        fade_out_s: 0.0,
     }])
 }
 
@@ -174,6 +176,8 @@ fn muted_clip_renders_silence() {
             data: Arc::clone(&data),
             gain: 1.0,
             muted,
+            fade_in_s: 0.0,
+            fade_out_s: 0.0,
         }])
     };
     let mut muted = AudioTrackProcessor::new(clip(true));
@@ -196,6 +200,8 @@ fn extreme_tables_stay_finite() {
             data: Arc::clone(&data),
             gain: f32::NAN,
             muted: false,
+            fade_in_s: 0.0,
+            fade_out_s: 0.0,
         },
         RtAudioClip {
             start_ticks: f64::NAN,
@@ -204,6 +210,8 @@ fn extreme_tables_stay_finite() {
             data: Arc::clone(&data),
             gain: f32::INFINITY,
             muted: false,
+            fade_in_s: 0.0,
+            fade_out_s: 0.0,
         },
         RtAudioClip {
             start_ticks: 0.0,
@@ -212,6 +220,8 @@ fn extreme_tables_stay_finite() {
             data: Arc::clone(&data),
             gain: 1.0,
             muted: false,
+            fade_in_s: 0.0,
+            fade_out_s: 0.0,
         },
     ]));
     let out = render(&mut proc, &ctx_at(0.0));
@@ -449,6 +459,8 @@ fn overlapping_clips_sum() {
             data: Arc::clone(&data),
             gain: 0.25,
             muted: false,
+            fade_in_s: 0.0,
+            fade_out_s: 0.0,
         },
         RtAudioClip {
             start_ticks: 0.0,
@@ -457,6 +469,8 @@ fn overlapping_clips_sum() {
             data: Arc::clone(&data),
             gain: 0.5,
             muted: false,
+            fade_in_s: 0.0,
+            fade_out_s: 0.0,
         },
     ]));
     let out = render(&mut proc, &ctx_at(0.0));
@@ -477,6 +491,102 @@ fn clip_gain_scales_the_output() {
         "clip gain must scale past the declick, got {:?}..",
         &out[RAMP_FRAMES..RAMP_FRAMES + 4]
     );
+}
+
+// ---------------------------------------------------------------------------
+// User fades (F-056 D1–D3)
+// ---------------------------------------------------------------------------
+
+/// Applies fades to a one-clip table, so the fixtures stay one-liners.
+fn with_fades(mut table: AudioClipTable, fade_in_s: f64, fade_out_s: f64) -> AudioClipTable {
+    {
+        let clip = table[0].as_mut().expect("fixture has a clip");
+        clip.fade_in_s = fade_in_s;
+        clip.fade_out_s = fade_out_s;
+    }
+    table
+}
+
+#[test]
+fn fade_in_is_linear_in_seconds() {
+    // 10 ms fade = 480 frames at 48 kHz: the first block sits entirely on
+    // the ramp, so every frame is `j / 480`.
+    let data = load(&flat_fixture("fade-in", 4096));
+    let table = with_fades(one_clip(data, 0.0, 0.0, 0.05, 1.0), 0.01, 0.0);
+    let mut proc = AudioTrackProcessor::new(table);
+    let out = render(&mut proc, &ctx_at(0.0));
+    for j in [0usize, 24, 48, 96, 127] {
+        let expect = (j as f64 / (0.01 * f64::from(SR))).min(1.0) as f32;
+        assert!(
+            (out[j] - expect).abs() < 3e-3,
+            "frame {j}: fade-in must be linear, got {} want {expect}",
+            out[j]
+        );
+    }
+    // Past the fade the clip plays at unity again.
+    let after = render(&mut proc, &ctx_at(4.0 * DT_TICKS));
+    assert!(
+        after.iter().all(|s| (*s - 1.0).abs() < 2e-3),
+        "after the fade the clip must reach full level, got {:?}..",
+        &after[..4]
+    );
+}
+
+#[test]
+fn fade_out_is_linear_to_the_window_end() {
+    // Window ends at 0.05 s = tick 96. Start exactly one fade length
+    // earlier (10 ms), so the block rides the whole ramp down.
+    let data = load(&flat_fixture("fade-out", 8192));
+    let table = with_fades(one_clip(data, 0.0, 0.0, 0.05, 1.0), 0.0, 0.01);
+    let mut proc = AudioTrackProcessor::new(table);
+    let start_tick = 96.0 - 0.01 / SPT;
+    let out = render(&mut proc, &ctx_at(start_tick));
+    for j in [0usize, 32, 64, 127] {
+        let elapsed = (start_tick + j as f64 / BLOCK as f64 * DT_TICKS) * SPT;
+        let expect = ((0.05 - elapsed) / 0.01).clamp(0.0, 1.0) as f32;
+        assert!(
+            (out[j] - expect).abs() < 3e-3,
+            "frame {j}: fade-out must be linear, got {} want {expect}",
+            out[j]
+        );
+    }
+}
+
+#[test]
+fn fades_longer_than_the_window_meet_in_a_triangle() {
+    // 1 s fades on a 50 ms window: the two ramps overlap, so the clip never
+    // reaches unity — no clamp, no division by zero, still finite.
+    let data = load(&flat_fixture("fade-long", 4096));
+    let table = with_fades(one_clip(data, 0.0, 0.0, 0.05, 1.0), 1.0, 1.0);
+    let mut proc = AudioTrackProcessor::new(table);
+    let out = render(&mut proc, &ctx_at(0.0));
+    assert!(
+        out.iter().all(|s| s.is_finite() && s.abs() < 1.0),
+        "overlapping fades must stay finite and below unity"
+    );
+    let elapsed = 127.0 / f64::from(SR);
+    let expect = (elapsed * (0.05 - elapsed)) as f32;
+    assert!(
+        (out[127] - expect).abs() < 1e-4,
+        "both ramps must multiply: got {} want {expect}",
+        out[127]
+    );
+}
+
+#[test]
+fn non_finite_fades_fall_back_to_the_declick() {
+    // `RtAudioClip` is public: a caller can hand the engine a NaN or an
+    // infinity. Both must behave like "no user fade", not poison the block.
+    let data = load(&flat_fixture("fade-poison", 4096));
+    let bad = with_fades(
+        one_clip(Arc::clone(&data), 0.0, 0.0, 0.05, 1.0),
+        f64::NAN,
+        f64::INFINITY,
+    );
+    let sane = with_fades(one_clip(data, 0.0, 0.0, 0.05, 1.0), 0.0, 0.0);
+    let mut a = AudioTrackProcessor::new(bad);
+    let mut b = AudioTrackProcessor::new(sane);
+    assert_eq!(render(&mut a, &ctx_at(0.0)), render(&mut b, &ctx_at(0.0)));
 }
 
 // ---------------------------------------------------------------------------

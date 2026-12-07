@@ -70,6 +70,11 @@ pub struct RtAudioClip {
     pub data: Arc<SampleData>,
     /// Clip gain (linear).
     pub gain: f32,
+    /// User fade-in length (seconds, `>= 0`) from the window start (F-056).
+    /// The renderer folds the 2 ms declick in (`max`), so `0` still ramps.
+    pub fade_in_s: f64,
+    /// User fade-out length (seconds, `>= 0`) ending at the window end.
+    pub fade_out_s: f64,
     /// Temporarily muted (B2): the clip keeps its table slot (index
     /// correspondence with the document) and its window; playback skips it.
     pub muted: bool,
@@ -192,10 +197,19 @@ fn render_clip(
     } else {
         1.0
     };
-    // F-056: both window edges ramp, so a cut never lands on a step. The
+    // F-056: both window edges ramp, so a cut never lands on a step. A user
+    // fade longer than the declick replaces it (`max`, never adds), and the
     // reciprocals are hoisted out of the sample loop (no per-sample divide).
-    let ramp_in = DECLICK_S;
-    let ramp_out = DECLICK_S;
+    let ramp_in = if clip.fade_in_s.is_finite() {
+        clip.fade_in_s.max(DECLICK_S)
+    } else {
+        DECLICK_S
+    };
+    let ramp_out = if clip.fade_out_s.is_finite() {
+        clip.fade_out_s.max(DECLICK_S)
+    } else {
+        DECLICK_S
+    };
     let inv_in = 1.0 / ramp_in;
     let inv_out = 1.0 / ramp_out;
     for j in 0..frames {

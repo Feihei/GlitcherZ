@@ -781,6 +781,10 @@ impl GlitcherZApp {
                     source_offset: 0.0,
                     source_len,
                     gain: 1.0,
+                    // A take ends wherever the transport stopped: the
+                    // renderer's declick covers the edge, no user fade.
+                    fade_in_s: 0.0,
+                    fade_out_s: 0.0,
                     legacy_span_ticks: 0,
                 },
             ));

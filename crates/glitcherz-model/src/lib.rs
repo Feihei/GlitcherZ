@@ -2112,6 +2112,12 @@ fn is_false(value: &bool) -> bool {
     !*value
 }
 
+/// `serde` skip for an additive `f64` whose default is zero (F-056 fades):
+/// an unaffected clip serializes exactly as it did before the field existed.
+fn is_zero_f64(value: &f64) -> bool {
+    *value == 0.0
+}
+
 impl Default for MidiClip {
     fn default() -> Self {
         Self {
@@ -2190,10 +2196,20 @@ pub struct AudioClip {
     /// Trim window length (seconds, `> 0`) — the playback window.
     #[serde(default = "default_audio_source_len")]
     pub source_len: f64,
-    /// Clip gain (linear, 0..=2, default 1.0). Field reserved for a later
-    /// UI; track-level volume is the mixer channel fader.
+    /// Clip gain (linear, 0..=2, default 1.0). Track-level volume is the mixer
+    /// channel fader; this is the clip's own trim.
     #[serde(default = "default_audio_gain")]
     pub gain: f32,
+    /// Fade-in length (seconds) from the window start (F-056,
+    /// `spec/audio-fade.md`). Relative to the playback window, not the file.
+    /// Zero means no user fade — the renderer still ramps the edge over its
+    /// 2 ms declick, so an old clip cannot click.
+    #[serde(default, skip_serializing_if = "is_zero_f64")]
+    pub fade_in_s: f64,
+    /// Fade-out length (seconds) ending at the window end (F-056). Same
+    /// window-relative semantics as [`Self::fade_in_s`].
+    #[serde(default, skip_serializing_if = "is_zero_f64")]
+    pub fade_out_s: f64,
     /// v6 documents stored the clip length as a tick `span_ticks` under the
     /// old proportional-stretch semantics (U6 D1). Read-only: the v6→v7
     /// migration turns it into `source_len` seconds at the base tempo and
@@ -2213,6 +2229,8 @@ impl Default for AudioClip {
             source_offset: 0.0,
             source_len: default_audio_source_len(),
             gain: default_audio_gain(),
+            fade_in_s: 0.0,
+            fade_out_s: 0.0,
             legacy_span_ticks: 0,
         }
     }
@@ -7929,6 +7947,20 @@ impl Project {
                         clip.source_len
                     ));
                 }
+                // F-056: fades are seconds relative to the window; a negative
+                // or non-finite length would invert the ramp (and an infinity
+                // would poison the render). Longer than the window is allowed
+                // — the two ramps then meet in a triangle.
+                for (name, value) in [
+                    ("fade_in_s", clip.fade_in_s),
+                    ("fade_out_s", clip.fade_out_s),
+                ] {
+                    if !value.is_finite() || value < 0.0 {
+                        return Err(format!(
+                            "audio track #{ti} clip #{ci} has an invalid {name} {value}"
+                        ));
+                    }
+                }
                 let span = self.audio_clip_span_ticks(clip);
                 if u64::from(clip.start_ticks) + u64::from(span) > MAX_ARRANGEMENT_TICKS {
                     return Err(format!(
@@ -9254,6 +9286,8 @@ mod tests {
                     source_offset: 0.25,
                     source_len: 2.5,
                     gain: 0.5,
+                    fade_in_s: 0.15,
+                    fade_out_s: 0.05,
                     ..AudioClip::default()
                 },
                 AudioClip::new("vox_2.wav", 8 * TICKS_PER_BAR),
@@ -9271,6 +9305,15 @@ mod tests {
         assert_eq!(clip.source_offset, 0.0);
         assert_eq!(clip.gain, 1.0);
         assert_eq!(clip.legacy_span_ticks, 0);
+        // F-056: fades are additive — a document written before them loads
+        // with no fade, and a clip that has none writes none back.
+        assert_eq!(clip.fade_in_s, 0.0);
+        assert_eq!(clip.fade_out_s, 0.0);
+        let plain = ron::to_string(&AudioClip::new("plain.wav", 0)).expect("serialize");
+        assert!(
+            !plain.contains("fade_in_s") && !plain.contains("fade_out_s"),
+            "zero fades must not reach the file: {plain}"
+        );
 
         // Pre-U6 project files have no `audio_tracks` field: stripping it from a
         // serialized file mimics one, and it loads as empty.
@@ -9348,6 +9391,19 @@ mod tests {
             project.validate().is_err(),
             "zero-length trim window must fail"
         );
+
+        // F-056: fade lengths are seconds and must be finite and non-negative.
+        project.audio_tracks[0].clips[0].source_len = 1.0;
+        project.audio_tracks[0].clips[0].fade_in_s = -0.1;
+        assert!(project.validate().is_err(), "a negative fade-in must fail");
+        project.audio_tracks[0].clips[0].fade_in_s = 0.0;
+        project.audio_tracks[0].clips[0].fade_out_s = f64::NAN;
+        assert!(project.validate().is_err(), "a NaN fade-out must fail");
+        project.audio_tracks[0].clips[0].fade_out_s = 2.0;
+        assert!(
+            project.validate().is_ok(),
+            "a fade longer than the window is a triangle, not an error"
+        );
     }
 
     /// U11: a v6 audio clip's tick span becomes seconds at the base tempo.
@@ -9365,6 +9421,8 @@ mod tests {
                     source_offset: 1.0,
                     source_len: 0.0,
                     gain: 1.0,
+                    fade_in_s: 0.0,
+                    fade_out_s: 0.0,
                     legacy_span_ticks: TICKS_PER_BAR,
                 }],
             }],
