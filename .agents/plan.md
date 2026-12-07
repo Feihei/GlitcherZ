@@ -355,6 +355,19 @@ Spec：`spec/timecode.md`（D1–D8 + 验收）。
 - **不做**：秒 → tick 逆函数、按时间 seek、SMPTE / drop-frame、标尺时间刻度。
 - **状态**：已交付（2026-12-07），M1 / M2 两个 commit；实施要点见 `implementation.md` F-057。
 
+## MIDI 输出（F-058，2026-12-07 立项）
+
+用户诉求：让工程里的音符能驱动外部硬件（合成器 / 鼓机），并且外部设备能跟随本项目的走带。
+
+Spec：`spec/midi-output.md`（D1–D11 + 验收）。
+
+- **tap 在 sequencer**：MIDI 输出是「这一轨写了什么」，所以取 `SequencerSink` 上的调度事件，不取节点图输出——琶音器 / LFO MIDI 节点属于乐器侧，不二次转发。`NoteEvent` 原本不带通道，`sink.note` 必须补上 `channel`，`pending_offs` 也要加一列，否则停止时释放的 note-off 无法按通道精确送回。
+- **RT 边界**：音频线程只写 rtrb 队列（容量 512）+ 一个按轨位的原子掩码；端口打开在控制线程（`midir` 的 `connect` 是同步系统调用），连接 move 进单一发送线程，1 ms 轮询。发送是块量化的——引擎的 onset 本来就在块边界，块内时间戳只会引入假精度。
+- **绑定**：`MidiTrack.midi_out: Option<String>`（端口名，随工程保存，找不到只报告不阻断）；`ProjectMetadata.midi_clock_out` 控制 24 ppqn 时钟 + start/continue/stop。时钟与音符共用同一端口，多轨同端口只发一份。
+- **清理**：`release_pending_notes` 的按音高 off 同步推给输出；stop / pause / panic 额外发 16 通道 CC 120 / 123，保证任何情况下不留挂音。
+- **不做**：插件 MIDI 输出 / thru、块内时间戳、MTC、时钟输入、离线渲染带 MIDI 输出。
+- **状态**：实施中。
+
 ## 历史系列索引
 
 已完成系列的细节不再占用本文件；下表保证 spec 里「对应 `plan.md` 某系列」的旧引用仍可解析。按**特性**检索请用 `implementation.md` 的「特性 ID 注册表」（`F-ID` ↔ spec ↔ 原系列），编号规则见 `AGENTS.md`「特性编号（F-ID）」。
