@@ -6573,6 +6573,132 @@ pub fn default_graph_doc(midi_track_count: usize, audio_track_count: usize) -> G
     }
 }
 
+/// Display-grade tick → wall-clock map that follows the document's tempo
+/// curve (F-057, spec `timecode.md`).
+///
+/// The transport advances in ticks at a rate the tempo curve rewrites every
+/// block, so "where am I in seconds" is an integral, not a multiply. This map
+/// integrates it once and answers in O(log n).
+///
+/// Only the ranges where a tempo clip is active are subdivided
+/// ([`TempoMap::STEP_TICKS`] ticks apart); everything else runs at the base
+/// tempo, so a long song costs nothing outside its automation. Accuracy is
+/// display-grade (well under a millisecond): the engine itself samples the
+/// curve once per audio block, so an analytic integral would not match
+/// playback any better.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TempoMap {
+    /// `(tick, seconds since tick 0)`, ascending, starting at `(0, 0)` and
+    /// ending at [`MAX_ARRANGEMENT_TICKS`] (or at `(0, 0)` alone for an empty
+    /// map).
+    marks: Vec<(u32, f64)>,
+    /// Base-tempo seconds per tick, used to extrapolate past the last mark.
+    base_spt: f64,
+}
+
+impl TempoMap {
+    /// Integration step inside the tempo clips: 32 ticks ≈ 16.7 ms at
+    /// 120 BPM.
+    const STEP_TICKS: u32 = 32;
+
+    /// Integrates the document's tempo curve up to the arrangement bound.
+    pub fn new(project: &Project) -> Self {
+        let base_spt = project.sec_per_tick().max(1.0e-9);
+        // `MAX_ARRANGEMENT_TICKS` is 256 bars × 3840 ticks — far inside u32,
+        // and every clip position is validated against it.
+        let end_tick = MAX_ARRANGEMENT_TICKS as u32;
+
+        let mut ranges: Vec<(u32, u32)> = Vec::new();
+        for (index, track) in project.control_tracks.iter().enumerate() {
+            if project.tempo_route_map(index).is_none() {
+                continue;
+            }
+            for clip in &track.clips {
+                if clip.muted || clip.span_ticks == 0 {
+                    continue;
+                }
+                let start = clip.start_ticks.min(end_tick);
+                let stop = clip
+                    .start_ticks
+                    .saturating_add(clip.span_ticks)
+                    .min(end_tick);
+                if start < stop {
+                    ranges.push((start, stop));
+                }
+            }
+        }
+        ranges.sort_unstable();
+        let mut merged: Vec<(u32, u32)> = Vec::new();
+        for (start, stop) in ranges {
+            match merged.last_mut() {
+                Some(last) if start <= last.1 => last.1 = last.1.max(stop),
+                _ => merged.push((start, stop)),
+            }
+        }
+
+        let mut marks = vec![(0u32, 0.0f64)];
+        let mut tick = 0u32;
+        let mut seconds = 0.0f64;
+        for (start, stop) in merged {
+            if start > tick {
+                seconds += f64::from(start - tick) * base_spt;
+                tick = start;
+                marks.push((tick, seconds));
+            }
+            while tick < stop {
+                let step = (stop - tick).min(Self::STEP_TICKS);
+                let mid = f64::from(tick) + f64::from(step) * 0.5;
+                let bpm = project.tempo_bpm_at(mid).max(1.0);
+                seconds += f64::from(step) * 60.0 / (bpm * f64::from(TICKS_PER_QUARTER));
+                tick += step;
+                marks.push((tick, seconds));
+            }
+        }
+        if tick < end_tick {
+            seconds += f64::from(end_tick - tick) * base_spt;
+            marks.push((end_tick, seconds));
+        }
+        Self { marks, base_spt }
+    }
+
+    /// Wall-clock seconds from tick 0 to `tick`. Linear between marks; past
+    /// the last mark the base rate continues (no panic, no clamp).
+    pub fn seconds_at(&self, tick: f64) -> f64 {
+        if !tick.is_finite() || tick <= 0.0 {
+            return 0.0;
+        }
+        let Some(&(last_tick, last_seconds)) = self.marks.last() else {
+            return tick * self.base_spt;
+        };
+        if tick >= f64::from(last_tick) {
+            return last_seconds + (tick - f64::from(last_tick)) * self.base_spt;
+        }
+        // `marks[0].0 == 0 <= tick`, so the partition point is at least 1.
+        let index = self
+            .marks
+            .partition_point(|&(mark_tick, _)| f64::from(mark_tick) <= tick)
+            - 1;
+        let (t0, s0) = self.marks[index];
+        let (t1, s1) = self.marks[index + 1];
+        let width = f64::from(t1 - t0);
+        if width <= 0.0 {
+            return s0;
+        }
+        s0 + (s1 - s0) * ((tick - f64::from(t0)) / width)
+    }
+
+    /// Number of integration marks (tests assert a rebuild by count).
+    pub fn len(&self) -> usize {
+        self.marks.len()
+    }
+
+    /// Always false in practice (the map starts with `(0, 0)`); present for
+    /// the `len` clippy lint.
+    pub fn is_empty(&self) -> bool {
+        self.marks.is_empty()
+    }
+}
+
 /// Multi-track project document (v4).
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Project {
@@ -7767,6 +7893,95 @@ impl Project {
         let ticks = (clip.source_len / self.sec_per_tick()).round();
         // `max` swallows NaN (returns 1.0); `as` saturates huge values.
         ticks.max(1.0) as u32
+    }
+
+    /// Absolute BPM at `tick`, following the document's tempo curve exactly
+    /// as the transport does (F-057, spec `timecode.md` §2).
+    ///
+    /// Mirrors `evaluate_automation` in the engine: per control track the
+    /// **first** clip that covers `tick` supplies the value, tracks are
+    /// visited in document order so the last active one wins, and no
+    /// covering clip anywhere means the base tempo. The normalized curve
+    /// value becomes BPM through the cable's own map (`CableDoc::map`, or
+    /// [`AutoParam::default_map`] — `log(20, 300)` — when the file never went
+    /// through the editor).
+    pub fn tempo_bpm_at(&self, tick: f64) -> f64 {
+        let mut bpm = self.metadata.tempo_bpm.max(1.0);
+        for (index, track) in self.control_tracks.iter().enumerate() {
+            let Some(map) = self.tempo_route_map(index) else {
+                continue;
+            };
+            for clip in &track.clips {
+                if let Some(value) = self.control_clip_value_at(clip, tick) {
+                    bpm = f64::from(map.map(value));
+                    break;
+                }
+            }
+        }
+        bpm
+    }
+
+    /// The resolved map of a control track's tempo cable, if it has one.
+    fn tempo_route_map(&self, track: usize) -> Option<MapSpec> {
+        self.graph
+            .cables
+            .iter()
+            .find(|cable| {
+                cable.kind == CableKind::Automation
+                    && cable.param == AutoParam::Tempo
+                    && cable.to == PortRef::TimelineIn
+                    && cable.from == PortRef::AutoTrack(track)
+            })
+            .map(|cable| {
+                cable
+                    .map
+                    .unwrap_or_else(|| {
+                        AutoParam::Tempo.default_map(&self.graph, &PortRef::TimelineIn)
+                    })
+                    .sanitized()
+            })
+    }
+
+    /// One control clip's normalized value at an absolute tick, with the
+    /// engine's window / mute / loop-phase semantics (`RtControlClip::
+    /// value_at_absolute`).
+    fn control_clip_value_at(&self, clip: &ControlClip, tick: f64) -> Option<f32> {
+        if clip.span_ticks == 0 || clip.muted {
+            return None;
+        }
+        let start = f64::from(clip.start_ticks);
+        let end = start + f64::from(clip.span_ticks);
+        if tick < start || tick >= end {
+            return None;
+        }
+        let data = self.curve_data.get(clip.data as usize)?;
+        if data.points.is_empty() {
+            return None;
+        }
+        let local = tick - start;
+        let offset = clip.source_offset as f64;
+        let period = clip
+            .loop_ticks
+            .map_or(data.length_ticks, |loop_ticks| loop_ticks.max(1));
+        let phase = if data.length_ticks > 0 {
+            if clip.loop_ticks.is_some() {
+                (offset + local).rem_euclid(f64::from(period))
+            } else if offset + local < f64::from(data.length_ticks) {
+                offset + local
+            } else {
+                return None;
+            }
+        } else {
+            local
+        };
+        data.value_at(phase)
+    }
+
+    /// Display-grade tick → wall-clock map that follows the tempo curve
+    /// (F-057). Built once per document revision and cached by the caller; see
+    /// [`TempoMap`].
+    pub fn tempo_map(&self) -> TempoMap {
+        TempoMap::new(self)
     }
 
     /// Approximate heap footprint of the document, in bytes.
@@ -12631,5 +12846,140 @@ mod sample_region_tests {
         assert!(region.is_full_sample(), "legacy file = whole sample");
         assert_eq!(SampleLoopMode::ALL.map(SampleLoopMode::index), [0, 1, 2]);
         assert_eq!(SampleLoopMode::default(), SampleLoopMode::Off);
+    }
+
+    // -----------------------------------------------------------------------
+    // F-057: tick → seconds under the tempo curve
+    // -----------------------------------------------------------------------
+
+    /// One tempo clip per `(track, bpm, start, span)`, all sharing the log
+    /// map the UI writes when it (re)routes a tempo cable.
+    fn tempo_project(clips: &[(usize, f32, u32, u32)]) -> super::Project {
+        let mut project = super::Project::default();
+        for &(track, bpm, start, span) in clips {
+            while project.control_tracks.len() <= track {
+                project.control_tracks.push(super::ControlTrack::default());
+            }
+            let normalized =
+                super::MapSpec::log(super::MIN_TEMPO_BPM, super::MAX_TEMPO_BPM).unmap(bpm);
+            let data = project.push_curve_data(super::CurveData {
+                name: String::new(),
+                points: vec![super::AutoPoint {
+                    tick: 0,
+                    value: normalized,
+                }],
+                interp: super::CurveInterp::Linear,
+                length_ticks: span.max(1),
+            });
+            project.control_tracks[track]
+                .clips
+                .push(super::ControlClip {
+                    start_ticks: start,
+                    span_ticks: span,
+                    data,
+                    ..super::ControlClip::default()
+                });
+            if !project
+                .graph
+                .cables
+                .iter()
+                .any(|cable| cable.from == super::PortRef::AutoTrack(track))
+            {
+                project.graph.cables.push(super::CableDoc::tempo(track));
+            }
+        }
+        project
+    }
+
+    #[test]
+    fn time_map_without_a_curve_is_the_base_tempo() {
+        let project = super::Project::default();
+        let map = project.tempo_map();
+        assert_eq!(map.seconds_at(0.0), 0.0);
+        assert!((map.seconds_at(960.0) - 0.5).abs() < 1e-9);
+        assert!((map.seconds_at(3840.0) - 2.0).abs() < 1e-9);
+        assert_eq!(map.len(), 2, "no automation = start + end only");
+    }
+
+    #[test]
+    fn tempo_curve_drives_the_time_map() {
+        let project = tempo_project(&[(0, 200.0, 0, 9600)]);
+        assert!(
+            (project.tempo_bpm_at(480.0) - 200.0).abs() < 0.01,
+            "the clip overrides the base tempo"
+        );
+        // 960 ticks at 200 BPM = 0.3 s.
+        let map = project.tempo_map();
+        assert!(
+            (map.seconds_at(960.0) - 0.3).abs() < 1e-3,
+            "got {}",
+            map.seconds_at(960.0)
+        );
+        assert!(map.len() > 2, "the covered range is subdivided");
+    }
+
+    #[test]
+    fn tempo_map_follows_track_order_and_gaps() {
+        // Track 0 covers the whole area, track 1 only its middle: the later
+        // track wins where both are active, and the base tempo returns once
+        // neither is.
+        let project = tempo_project(&[(0, 200.0, 0, 3840), (1, 100.0, 1920, 3840)]);
+        assert!((project.tempo_bpm_at(960.0) - 200.0).abs() < 0.01);
+        assert!((project.tempo_bpm_at(2000.0) - 100.0).abs() < 0.01);
+        assert!((project.tempo_bpm_at(5000.0) - 100.0).abs() < 0.01);
+        assert!((project.tempo_bpm_at(8000.0) - 120.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn muted_tempo_clip_is_ignored() {
+        let mut project = tempo_project(&[(0, 200.0, 0, 3840)]);
+        project.control_tracks[0].clips[0].muted = true;
+        assert!((project.tempo_bpm_at(960.0) - 120.0).abs() < 1e-6);
+        // A muted clip must also stop subdividing the map.
+        assert_eq!(project.tempo_map().len(), 2);
+    }
+
+    #[test]
+    fn looped_tempo_clip_repeats_its_phase() {
+        // A one-beat ramp 60 → 180 BPM, looped over four beats.
+        let mut project = super::Project::default();
+        let normalized =
+            |bpm: f32| super::MapSpec::log(super::MIN_TEMPO_BPM, super::MAX_TEMPO_BPM).unmap(bpm);
+        let data = project.push_curve_data(super::CurveData {
+            name: String::new(),
+            points: vec![
+                super::AutoPoint {
+                    tick: 0,
+                    value: normalized(60.0),
+                },
+                super::AutoPoint {
+                    tick: 960,
+                    value: normalized(180.0),
+                },
+            ],
+            interp: super::CurveInterp::Linear,
+            length_ticks: 960,
+        });
+        project.control_tracks[0].clips.push(super::ControlClip {
+            start_ticks: 0,
+            span_ticks: 3840,
+            loop_ticks: Some(960),
+            data,
+            ..super::ControlClip::default()
+        });
+        project.graph.cables.push(super::CableDoc::tempo(0));
+
+        let first = project.tempo_bpm_at(100.0);
+        let looped = project.tempo_bpm_at(1060.0);
+        assert!(first < 90.0, "the ramp starts near 60 BPM, got {first}");
+        assert!(
+            (first - looped).abs() < 0.01,
+            "the phase repeats every period ({first} vs {looped})"
+        );
+
+        // Without `loop`, the same clip stops producing a value past its
+        // content length, so the base tempo returns.
+        project.control_tracks[0].clips[0].loop_ticks = None;
+        assert!((project.tempo_bpm_at(2000.0) - 120.0).abs() < 1e-6);
     }
 }
