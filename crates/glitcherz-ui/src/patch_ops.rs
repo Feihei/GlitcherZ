@@ -1747,6 +1747,7 @@ impl GlitcherZApp {
                 track,
                 voice: VoiceSpec::Wavetable {
                     params: glitcherz_model::WavetableParams::default(),
+                    custom: None,
                 },
                 synth: SynthParams::default(),
             },

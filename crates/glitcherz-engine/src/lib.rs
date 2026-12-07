@@ -49,6 +49,9 @@ pub mod midi_input;
 pub mod realtime;
 pub mod sample;
 pub mod sf2;
+/// Non-real-time user wavetable import (F-043): single-cycle WAV → band-limited
+/// 5-frame bank; the audio side only ever sees the decoded `Arc`.
+pub mod wavetable_import;
 
 #[cfg(test)]
 pub(crate) mod testing;
@@ -60,3 +63,4 @@ pub use engine::{
 pub use midi_input::{MidiInputError, MidiInputHub, MidiInputStats, MidiTarget};
 pub use sample::{AUDIO_FILE_EXTENSIONS, SampleData, SampleError, SampleLibrary, StereoFrame};
 pub use sf2::{Sf2Error, Sf2Library, Sf2Preset};
+pub use wavetable_import::{LoadedWavetable, WavetableError, load_wavetable};

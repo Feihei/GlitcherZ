@@ -563,6 +563,19 @@ impl Default for WavetableParams {
     }
 }
 
+/// A user-supplied single-cycle wavetable reference (F-043).
+///
+/// The decoded band-limited bank is a session cache on the engine side; the
+/// document only stores the project-relative media path and a display name.
+/// An empty path (or a missing file at load time) means the built-in bank.
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct WavetableCustom {
+    #[serde(default)]
+    pub path: String,
+    #[serde(default)]
+    pub name: String,
+}
+
 /// Per-track delay effect parameters (`mix = 0` means bypass).
 ///
 /// E4 added the stereo/tempo fields; they are additive (`serde(default)`), so
@@ -2533,12 +2546,17 @@ pub enum VoiceSpec {
         #[serde(default)]
         params: OrganParams,
     },
-    /// Wavetable synthesizer (S3, spec `wavetable-instrument.md`): a built-in
-    /// bank of band-limited single-cycle tables, blended by `position`. No
-    /// external file, no "born empty" state.
+    /// Wavetable synthesizer (S3, spec `wavetable-instrument.md`): a bank of
+    /// band-limited single-cycle tables, blended by `position`. Without
+    /// `custom` it is the built-in 4-frame bank and always audible; a loaded
+    /// user table adds a 5th frame (F-043).
     Wavetable {
         #[serde(default)]
         params: WavetableParams,
+        /// Optional user table; a missing file falls back to the built-in
+        /// bank while the path is kept so a relocation can repair it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        custom: Option<WavetableCustom>,
     },
     /// CLAP plugin: dynamic library path + plugin ID (instantiated on the
     /// non-real-time thread).
@@ -3190,10 +3208,14 @@ fn voice_param_value(voice: &VoiceSpec, param: NodeParam) -> Option<f32> {
         (VoiceSpec::Organ { params }, NodeParam::OrganAttack) => Some(params.attack_s),
         (VoiceSpec::Organ { params }, NodeParam::OrganRelease) => Some(params.release_s),
         (VoiceSpec::Organ { params }, NodeParam::OrganGain) => Some(params.gain),
-        (VoiceSpec::Wavetable { params }, NodeParam::WavetablePosition) => Some(params.position),
-        (VoiceSpec::Wavetable { params }, NodeParam::WavetableAttack) => Some(params.attack_s),
-        (VoiceSpec::Wavetable { params }, NodeParam::WavetableRelease) => Some(params.release_s),
-        (VoiceSpec::Wavetable { params }, NodeParam::WavetableGain) => Some(params.gain),
+        (VoiceSpec::Wavetable { params, .. }, NodeParam::WavetablePosition) => {
+            Some(params.position)
+        }
+        (VoiceSpec::Wavetable { params, .. }, NodeParam::WavetableAttack) => Some(params.attack_s),
+        (VoiceSpec::Wavetable { params, .. }, NodeParam::WavetableRelease) => {
+            Some(params.release_s)
+        }
+        (VoiceSpec::Wavetable { params, .. }, NodeParam::WavetableGain) => Some(params.gain),
         (VoiceSpec::SoundFont { gain, .. }, NodeParam::Sf2Gain) => Some(*gain),
         (VoiceSpec::Sample { gain, .. }, NodeParam::SampleGain) => Some(*gain),
         _ => None,
@@ -3270,19 +3292,19 @@ fn set_voice_param(voice: &mut VoiceSpec, param: NodeParam, value: f32) -> bool 
             params.gain = value.clamp(0.0, 2.0);
             true
         }
-        (VoiceSpec::Wavetable { params }, NodeParam::WavetablePosition) => {
+        (VoiceSpec::Wavetable { params, .. }, NodeParam::WavetablePosition) => {
             params.position = value.clamp(0.0, 1.0);
             true
         }
-        (VoiceSpec::Wavetable { params }, NodeParam::WavetableAttack) => {
+        (VoiceSpec::Wavetable { params, .. }, NodeParam::WavetableAttack) => {
             params.attack_s = value.clamp(0.001, 2.0);
             true
         }
-        (VoiceSpec::Wavetable { params }, NodeParam::WavetableRelease) => {
+        (VoiceSpec::Wavetable { params, .. }, NodeParam::WavetableRelease) => {
             params.release_s = value.clamp(0.005, 5.0);
             true
         }
-        (VoiceSpec::Wavetable { params }, NodeParam::WavetableGain) => {
+        (VoiceSpec::Wavetable { params, .. }, NodeParam::WavetableGain) => {
             params.gain = value.clamp(0.0, 2.0);
             true
         }
@@ -7572,6 +7594,10 @@ impl Project {
                         push_media_path(&mut out, &slot.path);
                     }
                 }
+                VoiceSpec::Wavetable {
+                    custom: Some(table),
+                    ..
+                } => push_media_path(&mut out, &table.path),
                 _ => {}
             }
         }
@@ -7659,6 +7685,14 @@ impl Project {
                         if let Some(new) = map.get(slot.path.as_str()) {
                             slot.path = new.clone();
                         }
+                    }
+                }
+                VoiceSpec::Wavetable {
+                    custom: Some(table),
+                    ..
+                } => {
+                    if let Some(new) = map.get(table.path.as_str()) {
+                        table.path = new.clone();
                     }
                 }
                 _ => {}
@@ -8623,7 +8657,10 @@ mod tests {
         let node = NodeDoc::Instrument {
             node_id: 2,
             track: 0,
-            voice: VoiceSpec::Wavetable { params },
+            voice: VoiceSpec::Wavetable {
+                params,
+                custom: None,
+            },
             synth: SynthParams::default(),
         };
         let text = ron::to_string(&node).expect("serialize");
@@ -8635,7 +8672,7 @@ mod tests {
             ron::from_str(r#"(type:"instrument", node_id:3, track:0, voice:(type:"wavetable"))"#)
                 .expect("a bare wavetable payload should parse");
         let NodeDoc::Instrument {
-            voice: VoiceSpec::Wavetable { params },
+            voice: VoiceSpec::Wavetable { params, .. },
             ..
         } = legacy
         else {
@@ -8654,6 +8691,39 @@ mod tests {
         graph
             .validate(2, 0)
             .expect("a wavetable instrument must validate");
+    }
+
+    /// F-043: the custom table is an additive media reference — old payloads
+    /// still load without it, and collect/relocate must see its path.
+    #[test]
+    fn wavetable_custom_path_is_a_media_reference() {
+        let node = NodeDoc::Instrument {
+            node_id: 2,
+            track: 0,
+            voice: VoiceSpec::Wavetable {
+                params: super::WavetableParams::default(),
+                custom: Some(super::WavetableCustom {
+                    path: "tables/my.wav".to_string(),
+                    name: "My Wave".to_string(),
+                }),
+            },
+            synth: SynthParams::default(),
+        };
+        let text = ron::to_string(&node).expect("serialize");
+        let back: NodeDoc = ron::from_str(&text).expect("roundtrip");
+        assert_eq!(node, back);
+
+        let mut project = Project::default();
+        project.graph.nodes.push(node);
+        assert!(project.media_paths().contains(&"tables/my.wav".to_string()));
+        let mut map = std::collections::HashMap::new();
+        map.insert("tables/my.wav".to_string(), "tables/new.wav".to_string());
+        project.rewrite_media_paths(&map);
+        assert!(
+            project
+                .media_paths()
+                .contains(&"tables/new.wav".to_string())
+        );
     }
 
     // E1: the effect payload's tag *is* the kind (D1), and the legacy sibling

@@ -527,7 +527,7 @@ fn inline_doc_value(node: &NodeDoc, param: InlineParam) -> (f64, f64, f64) {
         ) => (f64::from(params.percussion), 0.0, 1.0),
         (
             NodeDoc::Instrument {
-                voice: VoiceSpec::Wavetable { params },
+                voice: VoiceSpec::Wavetable { params, .. },
                 ..
             },
             InlineParam::WavetablePosition,

@@ -111,7 +111,8 @@ fn frame_amplitude(frame: usize, k: usize) -> f32 {
     }
 }
 
-/// One frame's partial amplitudes, indexed by `k - 1`.
+/// One built-in frame's partial amplitudes, indexed by `k - 1`. Used by the
+/// inspector's harmonic preview; playback reads the generated tables instead.
 fn frame_amplitudes(frame: usize) -> [f32; BASE_HARMONICS] {
     let mut amps = [0.0f32; BASE_HARMONICS];
     for (index, amp) in amps.iter_mut().enumerate() {
@@ -120,83 +121,175 @@ fn frame_amplitudes(frame: usize) -> [f32; BASE_HARMONICS] {
     amps
 }
 
-/// Generated table data, shared by every wavetable node in the process.
-struct Bank {
-    /// `((frame · MIP_LEVELS) + level) · TABLE_SIZE + sample`.
-    data: Vec<f32>,
-    /// Peak normalisation applied to each frame, reused by
-    /// [`preview_waveform`] so the drawing matches what is heard.
-    scales: [f32; FRAMES],
+/// One frame's harmonic coefficients, indexed by `k - 1`. Built-in frames
+/// only use `sin`; an imported cycle keeps the cosine part so its phase (and
+/// therefore its waveform) survives the DFT.
+#[derive(Clone, Copy)]
+struct Spectrum {
+    sin: [f32; BASE_HARMONICS],
+    cos: [f32; BASE_HARMONICS],
 }
 
-impl Bank {
-    fn table(&self, frame: usize, level: usize) -> &[f32] {
+fn builtin_spectra() -> Vec<Spectrum> {
+    (0..FRAMES)
+        .map(|frame| {
+            let mut sin = [0.0f32; BASE_HARMONICS];
+            for (index, amp) in sin.iter_mut().enumerate() {
+                *amp = frame_amplitude(frame, index + 1);
+            }
+            Spectrum {
+                sin,
+                cos: [0.0; BASE_HARMONICS],
+            }
+        })
+        .collect()
+}
+
+/// Sums the first `limit` partials into one table. `sin(2π·k·i/N)` and its
+/// cosine twin land exactly on this grid when `N` is a power of two (S3-D11),
+/// so table generation needs no trigonometry.
+fn sum_partials(
+    out: &mut [f32],
+    spectrum: &Spectrum,
+    limit: usize,
+    scale: f32,
+    sin_lut: &[f32],
+    cos_lut: &[f32],
+) {
+    for (i, slot) in out.iter_mut().enumerate() {
+        let mut acc = 0.0f32;
+        for index in 0..limit {
+            let sin = spectrum.sin[index];
+            let cos = spectrum.cos[index];
+            if sin == 0.0 && cos == 0.0 {
+                continue;
+            }
+            let grid = ((index + 1) * i) & (TABLE_SIZE - 1);
+            acc += sin * sin_lut[grid] + cos * cos_lut[grid];
+        }
+        *slot = acc * scale;
+    }
+}
+
+/// Band-limited single-cycle tables, shared read-only by every node.
+///
+/// The built-in bank has [`FRAMES`] frames. A successfully imported user
+/// table appends one frame (F-043) and gives the bank `FRAMES + 1` frames;
+/// `position` always spans `frames - 1` intervals.
+#[derive(Debug)]
+pub struct WavetableBank {
+    /// `((frame · MIP_LEVELS) + level) · TABLE_SIZE + sample`.
+    data: Vec<f32>,
+    /// Peak normalisation applied to each frame; the inspector preview uses
+    /// it so the drawing matches what is heard.
+    scales: Vec<f32>,
+    frames: usize,
+}
+
+impl WavetableBank {
+    pub fn frames(&self) -> usize {
+        self.frames
+    }
+
+    /// Peak normalisation of `frame`, or `1.0` when out of range.
+    pub fn scale(&self, frame: usize) -> f32 {
+        self.scales.get(frame).copied().unwrap_or(1.0)
+    }
+
+    /// One read-only band-limited table. Control side uses this for the
+    /// preview; the audio thread indexes it directly without locking.
+    pub fn table(&self, frame: usize, level: usize) -> &[f32] {
         let base = (frame * MIP_LEVELS + level) * TABLE_SIZE;
         &self.data[base..base + TABLE_SIZE]
     }
-}
 
-fn build_bank() -> Bank {
-    // `sin(2π·k·i/N)` lands exactly on this grid, so the whole generation
-    // needs no trigonometry at all (S3-D11).
-    let mut sin_lut = vec![0.0f32; TABLE_SIZE];
-    for (i, slot) in sin_lut.iter_mut().enumerate() {
-        *slot = (TAU * i as f32 / TABLE_SIZE as f32).sin();
-    }
+    fn fill(spectra: &[Spectrum]) -> Self {
+        // `sin(2π·k·i/N)` lands exactly on this grid, so the whole generation
+        // needs no trigonometry at all (S3-D11).
+        let mut sin_lut = vec![0.0f32; TABLE_SIZE];
+        let mut cos_lut = vec![0.0f32; TABLE_SIZE];
+        for (i, slot) in sin_lut.iter_mut().enumerate() {
+            let angle = TAU * i as f32 / TABLE_SIZE as f32;
+            *slot = angle.sin();
+            cos_lut[i] = angle.cos();
+        }
 
-    let mut data = vec![0.0f32; FRAMES * MIP_LEVELS * TABLE_SIZE];
-    let mut scales = [1.0f32; FRAMES];
+        let frames = spectra.len().max(1);
+        let mut data = vec![0.0f32; frames * MIP_LEVELS * TABLE_SIZE];
+        let mut scales = vec![1.0f32; frames];
 
-    for (frame, scale_slot) in scales.iter_mut().enumerate() {
-        let amps = frame_amplitudes(frame);
-
-        // Level 0 first: its peak is the normalisation reference for the whole
-        // frame, so switching levels never changes the level (S3-D6).
-        let scale = {
+        for (frame, spectrum) in spectra.iter().enumerate() {
+            // Level 0 first: its peak is the normalisation reference for the
+            // whole frame, so switching levels never changes the level (S3-D6).
             let base = frame * MIP_LEVELS * TABLE_SIZE;
             let slice = &mut data[base..base + TABLE_SIZE];
-            let mut peak = 0.0f32;
-            for (i, slot) in slice.iter_mut().enumerate() {
-                let mut acc = 0.0f32;
-                for (index, amp) in amps.iter().enumerate() {
-                    if *amp != 0.0 {
-                        acc += *amp * sin_lut[((index + 1) * i) & (TABLE_SIZE - 1)];
-                    }
-                }
-                *slot = acc;
-                peak = peak.max(acc.abs());
-            }
+            sum_partials(slice, spectrum, BASE_HARMONICS, 1.0, &sin_lut, &cos_lut);
+            let peak = slice.iter().fold(0.0f32, |peak, v| peak.max(v.abs()));
             let scale = if peak > 1.0e-6 { 1.0 / peak } else { 1.0 };
             for slot in slice.iter_mut() {
                 *slot *= scale;
             }
-            scale
-        };
-        *scale_slot = scale;
+            scales[frame] = scale;
 
-        for level in 1..MIP_LEVELS {
-            let limit = BASE_HARMONICS >> level;
-            let base = (frame * MIP_LEVELS + level) * TABLE_SIZE;
-            let slice = &mut data[base..base + TABLE_SIZE];
-            for (i, slot) in slice.iter_mut().enumerate() {
-                let mut acc = 0.0f32;
-                for (index, amp) in amps[..limit].iter().enumerate() {
-                    if *amp != 0.0 {
-                        acc += *amp * sin_lut[((index + 1) * i) & (TABLE_SIZE - 1)];
-                    }
-                }
-                *slot = acc * scale;
+            for level in 1..MIP_LEVELS {
+                let limit = BASE_HARMONICS >> level;
+                let base = (frame * MIP_LEVELS + level) * TABLE_SIZE;
+                sum_partials(
+                    &mut data[base..base + TABLE_SIZE],
+                    spectrum,
+                    limit,
+                    scale,
+                    &sin_lut,
+                    &cos_lut,
+                );
             }
+        }
+
+        Self {
+            data,
+            scales,
+            frames,
         }
     }
 
-    Bank { data, scales }
+    /// Builds a 5-frame bank from one decoded mono cycle (F-043 D4).
+    ///
+    /// Control side only: the DFT costs `O(n · BASE_HARMONICS)` and never
+    /// runs on the audio thread. Harmonics past the source Nyquist are
+    /// dropped; the first four frames stay byte-identical to the built-in
+    /// bank.
+    pub(crate) fn from_cycle(samples: &[f32]) -> Self {
+        let mut spectrum = Spectrum {
+            sin: [0.0; BASE_HARMONICS],
+            cos: [0.0; BASE_HARMONICS],
+        };
+        let n = samples.len().max(1) as f32;
+        for k in 1..=BASE_HARMONICS {
+            if k * 2 >= samples.len() {
+                break;
+            }
+            let mut re = 0.0f64;
+            let mut im = 0.0f64;
+            for (i, &sample) in samples.iter().enumerate() {
+                let angle = std::f64::consts::TAU * k as f64 * i as f64 / samples.len() as f64;
+                re += f64::from(sample) * angle.cos();
+                im += f64::from(sample) * angle.sin();
+            }
+            // x[i] = Σ A·sin(θ) + B·cos(θ)  ⇒  A = 2·im/n, B = 2·re/n.
+            let factor = 2.0 / f64::from(n);
+            spectrum.sin[k - 1] = (im * factor) as f32;
+            spectrum.cos[k - 1] = (re * factor) as f32;
+        }
+        let mut frames = builtin_spectra();
+        frames.push(spectrum);
+        Self::fill(&frames)
+    }
 }
 
-/// The process-wide bank. Built on first use, never freed.
-fn bank() -> &'static Bank {
-    static BANK: OnceLock<Bank> = OnceLock::new();
-    BANK.get_or_init(build_bank)
+/// The process-wide built-in bank. Built on first use, never freed.
+fn bank() -> &'static WavetableBank {
+    static BANK: OnceLock<WavetableBank> = OnceLock::new();
+    BANK.get_or_init(|| WavetableBank::fill(&builtin_spectra()))
 }
 
 /// Lowest band-limited level whose harmonic ceiling still fits under Nyquist.
@@ -302,7 +395,7 @@ fn configure(voice: &mut Voice, ratio: f32, sample_rate: f32) {
 ///   `RtGraph::note_off_all`.
 pub struct WavetableProcessor {
     sample_rate: f32,
-    bank: &'static Bank,
+    bank: &'static WavetableBank,
     voices: [Voice; MAX_VOICES],
     scratch: AudioBuffer,
     /// Per-sample smoothed `position`, refreshed once per block and shared by
@@ -454,7 +547,7 @@ fn render_voice(
     out: &mut [f32],
     pitch_target: f32,
     pitch_coeff: f32,
-    bank: &Bank,
+    bank: &WavetableBank,
     positions: &[f32],
 ) {
     if !voice.audible {
@@ -465,8 +558,10 @@ fn render_voice(
     let level = voice.level;
     let mut phase = voice.phase;
     let mut pitch = voice.pitch;
-    let span = (FRAMES - 1) as f32;
-    let last_index = FRAMES - 2;
+    // A custom table adds a 5th frame; without one this is still `FRAMES`.
+    let frames = bank.frames().max(2);
+    let span = (frames - 1) as f32;
+    let last_index = frames - 2;
 
     for (index, sample) in out.iter_mut().enumerate() {
         pitch += (pitch_target - pitch) * pitch_coeff;
@@ -668,8 +763,8 @@ pub fn preview_waveform(position: f32, out: &mut [f32]) {
     let bank = bank();
     let a_amps = frame_amplitudes(j);
     let b_amps = frame_amplitudes(j + 1);
-    let a_scale = bank.scales[j];
-    let b_scale = bank.scales[j + 1];
+    let a_scale = bank.scale(j);
+    let b_scale = bank.scale(j + 1);
     let limit = (out.len() / 2).clamp(1, BASE_HARMONICS);
     let n = out.len() as f32;
 
@@ -683,6 +778,42 @@ pub fn preview_waveform(position: f32, out: &mut [f32]) {
             b += b_amps[k - 1] * sine;
         }
         *slot = (a * a_scale) * (1.0 - t) + (b * b_scale) * t;
+    }
+}
+
+/// Control-side preview for a bank with a user frame (F-043). Reads the
+/// band-limited tables directly instead of re-summing the built-in spectra,
+/// so the imported cycle is what gets drawn. The level follows the preview
+/// width the same way [`preview_waveform`] does.
+pub fn preview_waveform_bank(position: f32, out: &mut [f32], bank: &WavetableBank) {
+    if out.is_empty() {
+        return;
+    }
+    let position = if position.is_finite() {
+        position.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let frames = bank.frames().max(2);
+    let f = position * (frames - 1) as f32;
+    let j = (f as usize).min(frames - 2);
+    let t = (f - j as f32).clamp(0.0, 1.0);
+    let limit = (out.len() / 2).clamp(1, BASE_HARMONICS);
+    let mut level = 0;
+    while level + 1 < MIP_LEVELS && (BASE_HARMONICS >> level) > limit {
+        level += 1;
+    }
+    let a = bank.table(j, level);
+    let b = bank.table(j + 1, level);
+    let n = out.len();
+    for (i, slot) in out.iter_mut().enumerate() {
+        let x = i as f32 * TABLE_SIZE as f32 / n as f32;
+        let i0 = (x as usize).min(TABLE_SIZE - 1);
+        let frac = x - i0 as f32;
+        let i1 = (i0 + 1) & (TABLE_SIZE - 1);
+        let av = a[i0] + (a[i1] - a[i0]) * frac;
+        let bv = b[i0] + (b[i1] - b[i0]) * frac;
+        *slot = av + (bv - av) * t;
     }
 }
 

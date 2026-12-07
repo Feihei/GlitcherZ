@@ -178,6 +178,7 @@ fn set_voice(session: &mut Session, params: &Value) -> crate::Result<Value> {
         },
         "wavetable" => VoiceSpec::Wavetable {
             params: WavetableParams::default(),
+            custom: None,
         },
         other => {
             return Err(bad_params(

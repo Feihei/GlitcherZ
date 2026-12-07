@@ -290,7 +290,7 @@ impl GlitcherZApp {
                     .node_by_id(instr_id)
                     .and_then(|n| match n {
                         NodeDoc::Instrument {
-                            voice: VoiceSpec::Wavetable { params },
+                            voice: VoiceSpec::Wavetable { params, .. },
                             ..
                         } => Some(*params),
                         _ => None,
@@ -2287,7 +2287,7 @@ impl GlitcherZApp {
         for (index, value) in changed {
             let before = self.begin_param_edit();
             if let Some(NodeDoc::Instrument {
-                voice: VoiceSpec::Wavetable { params },
+                voice: VoiceSpec::Wavetable { params, .. },
                 ..
             }) = self.project_mut().graph.node_by_id_mut(doc_id)
             {
@@ -2833,7 +2833,7 @@ impl GlitcherZApp {
                 patch::InlineParam::WavetablePosition => {
                     let before = self.begin_param_edit();
                     if let Some(NodeDoc::Instrument {
-                        voice: VoiceSpec::Wavetable { params },
+                        voice: VoiceSpec::Wavetable { params, .. },
                         ..
                     }) = self.project_mut().graph.node_by_id_mut(node)
                     {

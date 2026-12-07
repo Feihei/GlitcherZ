@@ -450,7 +450,7 @@ fn spawn_instrument<M: Media>(
             }
             (Box::new(processor), None)
         }
-        VoiceSpec::Wavetable { params } => {
+        VoiceSpec::Wavetable { params, .. } => {
             let mut processor = WavetableProcessor::new(sr);
             // Same split as the other built-in engines.
             if !policy.live() {
@@ -1660,6 +1660,7 @@ mod tests {
                         position: 2.0 / 3.0,
                         ..Default::default()
                     },
+                    custom: None,
                 };
                 patched = true;
             }

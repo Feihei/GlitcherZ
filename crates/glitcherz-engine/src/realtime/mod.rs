@@ -180,6 +180,7 @@ pub use synth::{SynthProcessor, note_to_frequency};
 pub use vocoder::VocoderProcessor;
 pub use voice::{RecycledNode, STRUCTURE_QUEUE_CAPACITY, recycle_channel, structure_channel};
 pub use wavetable::{
-    FRAMES as WAVETABLE_FRAMES, MAX_VOICES as WAVETABLE_MAX_VOICES, WavetableProcessor,
-    preview_waveform as wavetable_preview,
+    FRAMES as WAVETABLE_FRAMES, MAX_VOICES as WAVETABLE_MAX_VOICES, WavetableBank,
+    WavetableProcessor, preview_waveform as wavetable_preview,
+    preview_waveform_bank as wavetable_preview_bank,
 };
