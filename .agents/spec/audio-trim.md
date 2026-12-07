@@ -119,7 +119,7 @@ pub struct AudioClip {
 - **不做** warp / transient 检测 / beat 切片。
 - **不做** audio 跟随 tempo 曲线（D2 取舍，精确同步留后续）。
 - **不做** 拖放文件进 timeline、音频录音。
-- **不做** audio clip 的音高 / 反向 / fade-in-out（无内容语义）。
+- **不做** audio clip 的音高 / 反向；fade-in/out 已由 F-056 单独承接（`audio-fade.md`，clip 数据 + 边界 declick），不在本文的裁剪语义内。
 - **不做** Ctrl+拖复制（timeline 无此入口，Shift+D 为唯一复制入口）。
 - **不做** 跨种类（audio ↔ midi/control）混合移动/复制。
 
