@@ -1,7 +1,7 @@
 # 工程信任模型（Project Trust）
 
 > ID: F-042 · 域: PROJ / IO
-> 状态：实施中（2026-11-11 立项，2026-12-07 按节点图 / Media 架构修订）
+> 状态：已交付（2026-11-11 立项，2026-12-07 M1–M3 交付）
 > 关联：`cli-commands.md`、`mcp-server.md`、`media.md`、`plugin-host.md`、`wavetable-import.md`
 
 ## 1. 问题

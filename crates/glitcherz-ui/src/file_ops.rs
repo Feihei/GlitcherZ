@@ -83,6 +83,10 @@ impl GlitcherZApp {
         self.session.replace(Project::default());
         // F-040: snapshots reference the replaced document's tracks.
         self.clipboard = None;
+        // F-042: a fresh document has no external references and is trusted.
+        self.trust_external = true;
+        self.trusted_paths.clear();
+        self.pending_trust = None;
         self.project_path = None;
         // S3a: the snapshot clock belongs to the document that just went away.
         self.autosave_clock.reset(Instant::now());
@@ -539,22 +543,45 @@ impl GlitcherZApp {
         });
     }
 
-    /// The blocking half of [`Self::do_open`].
+    /// The blocking half of [`Self::do_open`]. Menu / recent opens never
+    /// pre-authorize external references (F-042).
     pub(crate) fn do_open_now(&mut self, path: PathBuf) {
+        self.do_open_with_trust(path, false);
+    }
+
+    /// [`Self::do_open_now`] with the startup `--trust-project` decision.
+    pub(crate) fn do_open_with_trust(&mut self, path: PathBuf, allow_external: bool) {
         // A take belongs to the document being replaced (the session is about
         // to be swapped and the engine graph rebuilt).
         self.cancel_recording();
-        match glitcherz_model::load_project(&path) {
-            Ok(project) => {
-                self.adopt_document(project, Some(path.clone()), false);
-                self.set_message(format!("Opened {}", path.display()));
-                log::info!("Project opened: {}", path.display());
-            }
+        let project = match glitcherz_model::load_project(&path) {
+            Ok(project) => project,
             Err(err) => {
                 self.set_message(format!("Open failed: {err}"));
                 log::error!("Failed to open project: {err}");
+                return;
             }
+        };
+        let refs = project.external_refs();
+        if !refs.is_empty() && !allow_external {
+            // Keep the current document alive until the user answers; the
+            // engine never sees the untrusted paths in the meantime.
+            self.pending_trust = Some(TrustRequest {
+                project: Some(project),
+                path: Some(path.clone()),
+                dirty: false,
+                refs,
+                verb: "Open",
+            });
+            self.set_message(format!(
+                "{} references files outside the project folder — choose how to open it",
+                path.display()
+            ));
+            return;
         }
+        self.adopt_document(project, Some(path.clone()), false, true);
+        self.set_message(format!("Opened {}", path.display()));
+        log::info!("Project opened: {}", path.display());
     }
 
     /// Replaces the live document with `project` and points the view, the
@@ -565,8 +592,18 @@ impl GlitcherZApp {
     /// written as this project, so the title must show `*` and closing must ask.
     /// `base_dir` is the caller's business: it depends on where the bytes came
     /// from, not on where they are going.
-    pub(crate) fn adopt_document(&mut self, project: Project, path: Option<PathBuf>, dirty: bool) {
+    pub(crate) fn adopt_document(
+        &mut self,
+        project: Project,
+        path: Option<PathBuf>,
+        dirty: bool,
+        trust_external: bool,
+    ) {
         self.session.replace(project);
+        // F-042: set before `push_all_params`, whose `apply_document` consults
+        // the gate while installing nodes and audio clips.
+        self.trust_external = trust_external;
+        self.trusted_paths.clear();
         // F-040: snapshots reference the replaced document's tracks.
         self.clipboard = None;
         if dirty {
@@ -774,6 +811,141 @@ impl GlitcherZApp {
         }
     }
 
+    /// F-042: decide whether a project may read files outside its folder.
+    ///
+    /// The default is **internal only**: the document still opens, but the
+    /// engine gate skips every external media / SoundFont / wavetable /
+    /// plugin reference until the user explicitly allows them here or from
+    /// `File ▸ Allow External Files…`.
+    pub(crate) fn trust_dialog(&mut self, ctx: &egui::Context) {
+        let Some(request) = self.pending_trust.as_ref() else {
+            return;
+        };
+        enum TrustChoice {
+            Internal,
+            Trusted,
+            Cancel,
+        }
+        let mut choice = None;
+        let opening = request.project.is_some();
+        let modal = egui::Modal::new(egui::Id::unique("glitcherz_project_trust")).show(ctx, |ui| {
+            ui.set_width(520.0);
+            ui.heading(if opening {
+                format!("{} project with external references", request.verb)
+            } else {
+                "Allow external files for this project?".to_string()
+            });
+            ui.label(
+                "This project references files outside its own folder. Loading them can read \
+                 or execute arbitrary files:",
+            );
+            ui.add_space(6.0);
+            egui::ScrollArea::vertical()
+                .max_height(200.0)
+                .show(ui, |ui| {
+                    for reference in &request.refs {
+                        ui.monospace(format!("{:<8} {}", reference.kind, reference.path));
+                    }
+                });
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                let internal = if opening {
+                    "Open internal only"
+                } else {
+                    "Keep internal only"
+                };
+                if ui
+                    .add(egui::Button::new(internal))
+                    .on_hover_text("Paths stay in the document; external files are not read")
+                    .clicked()
+                {
+                    choice = Some(TrustChoice::Internal);
+                }
+                if ui
+                    .add(egui::Button::new("Allow external files"))
+                    .on_hover_text("Read the paths above for this session")
+                    .clicked()
+                {
+                    choice = Some(TrustChoice::Trusted);
+                }
+                if ui.button("Cancel").clicked() {
+                    choice = Some(TrustChoice::Cancel);
+                }
+            });
+        });
+        if modal.should_close() {
+            choice = Some(TrustChoice::Cancel);
+        }
+        let Some(choice) = choice else {
+            return;
+        };
+        let Some(TrustRequest {
+            project,
+            path,
+            dirty,
+            refs,
+            verb,
+        }) = self.pending_trust.take()
+        else {
+            return;
+        };
+        match choice {
+            TrustChoice::Internal => {
+                if let Some(project) = project {
+                    self.adopt_document(project, path, dirty, false);
+                    self.set_message(format!(
+                        "{verb} internal only — {} external reference(s) blocked; \
+                         File ▸ Allow External Files… to authorize",
+                        refs.len()
+                    ));
+                } else {
+                    self.set_message("External files remain blocked".to_string());
+                }
+            }
+            TrustChoice::Trusted => {
+                if let Some(project) = project {
+                    self.adopt_document(project, path, dirty, true);
+                    self.set_message(format!("{verb} with external files allowed"));
+                } else {
+                    self.trust_external = true;
+                    self.apply_document();
+                    self.refresh_missing_media();
+                    self.set_message("External files allowed — graph rebuilt".to_string());
+                }
+            }
+            TrustChoice::Cancel => {
+                self.set_message(format!("{verb} cancelled"));
+            }
+        }
+    }
+
+    /// F-042: an explicit file pick authorizes exactly that path for this
+    /// document. Unlike `trust_external`, it does not grant the rest of an
+    /// internal-only project's external references.
+    pub(crate) fn allow_explicit_external(&mut self, stored: &str) {
+        if self.project().is_external_path(stored) {
+            let resolved = self.project().resolve_media_path(stored);
+            self.trusted_paths.insert(resolved);
+        }
+    }
+
+    /// `File ▸ Allow External Files…`: ask again for the document on screen
+    /// after it was opened internal-only.
+    pub(crate) fn request_trust_reauth(&mut self) {
+        let refs = self.project().external_refs();
+        if refs.is_empty() {
+            self.set_message("This project has no external references".to_string());
+            return;
+        }
+        self.pending_trust = Some(TrustRequest {
+            project: None,
+            path: None,
+            dirty: false,
+            refs,
+            verb: "Authorize",
+        });
+    }
+
     /// S3a: loads a crash snapshot through the same blocking banner a normal
     /// open uses (plugins and SoundFonts are just as slow to install).
     pub(crate) fn recover_snapshot(&mut self, candidate: autosave::Candidate) {
@@ -796,7 +968,27 @@ impl GlitcherZApp {
                     .and_then(Path::parent)
                     .map(Path::to_path_buf);
                 let name = candidate.display_name();
-                self.adopt_document(project, candidate.project, true);
+                let refs = project.external_refs();
+                if !refs.is_empty() {
+                    // A recovered snapshot is still an untrusted document:
+                    // ask before reading anything outside the project.
+                    self.pending_trust = Some(TrustRequest {
+                        project: Some(project),
+                        path: candidate.project.clone(),
+                        dirty: true,
+                        refs,
+                        verb: "Recover",
+                    });
+                    self.set_message(format!(
+                        "Recovered snapshot from {name} references external files — choose how to load it"
+                    ));
+                    log::info!(
+                        "Recovered snapshot {} awaits trust",
+                        candidate.autosave.display()
+                    );
+                    return;
+                }
+                self.adopt_document(project, candidate.project, true, true);
                 self.set_message(format!("Recovered unsaved work from {name}"));
                 log::info!("Recovered snapshot {}", candidate.autosave.display());
             }

@@ -120,8 +120,15 @@ impl Media for AppMedia<'_> {
     }
 
     fn allows_path(&self, stored: &str) -> bool {
-        self.0.trust_external
+        if self.0.trust_external
             || !glitcherz_model::path_is_external(self.0.project().base_dir.as_deref(), stored)
+        {
+            return true;
+        }
+        // An explicit file pick is a one-path trust decision; only that path
+        // is readable, not every other external reference in the project.
+        let resolved = self.0.project().resolve_media_path(stored);
+        self.0.trusted_paths.contains(&resolved)
     }
 }
 
@@ -1287,6 +1294,32 @@ mod tests {
         assert!(!media.allows_path(&outside.to_string_lossy()));
         let trusted = FreshMedia::new(Some(base), true);
         assert!(trusted.allows_path(&outside.to_string_lossy()));
+    }
+
+    /// F-042: every loader refuses an external path *before* touching disk, so
+    /// a blocked reference cannot be distinguished from a missing file by IO.
+    #[test]
+    fn trust_gate_blocks_every_external_loader() {
+        let base = std::env::temp_dir().join("glitcherz-trust-loaders");
+        let outside = std::env::temp_dir().join("glitcherz-trust-missing.wav");
+        let stored = outside.to_string_lossy().into_owned();
+        let mut media = FreshMedia::new(Some(base), false);
+        assert!(matches!(
+            media.sample_voice(&stored, 48_000.0),
+            Err(SampleError::Blocked(path)) if path == stored
+        ));
+        assert!(matches!(
+            media.sf2_voice(&stored, 48_000.0),
+            Err(Sf2Error::Blocked(path)) if path == stored
+        ));
+        assert!(matches!(
+            media.wavetable_bank(&stored),
+            Err(WavetableError::Blocked(path)) if path == stored
+        ));
+        assert!(matches!(
+            media.audio_data(&stored, &outside),
+            Err(SampleError::Blocked(path)) if path == stored
+        ));
     }
 
     #[test]

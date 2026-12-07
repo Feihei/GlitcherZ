@@ -1893,6 +1893,13 @@ impl GlitcherZApp {
             }
         );
         let sample_rate = self.engine.info().sample_rate;
+        // F-042: picking a plugin in the browser is an explicit trust decision
+        // for that binary, even inside an internal-only project.
+        if let NodeDoc::Instrument { voice, .. } | NodeDoc::Effect { voice, .. } = &node
+            && let VoiceSpec::Clap { path, .. } | VoiceSpec::Vst3 { path, .. } = voice
+        {
+            self.allow_explicit_external(path);
+        }
         let before = self.begin_edit();
         self.project_mut().graph.nodes.push(node.clone());
         self.install_node(&node, sample_rate);

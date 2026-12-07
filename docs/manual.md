@@ -47,6 +47,12 @@
 打开工程时如果有采样 / SoundFont / 音频文件找不到了，会弹一个缺失列表，可以
 `Locate Folder…` 选目录按文件名重定位，或 `Continue without them` 先继续。
 
+**外部引用要先授权。** 工程里如果引用了工程文件夹之外的采样、SoundFont、波表或插件，
+打开 / 崩溃恢复时会先列出这些路径：默认 `Open internal only` 只打开文档、不读取外部文件
+（对应节点走既有回退），路径会保留；确认来源可信后选 `Allow external files`，或之后从
+`File ▸ Allow External Files…` 对当前工程补授权。相对路径和工程文件夹内的文件不受影响。
+命令行 / MCP 默认同样是仅内部，需要显式加 `--trust-project`。
+
 ## 轨道
 
 三种轨道，各自独立计数，都可以在 `Timeline` 工具栏或 `Patch` 的 `Timeline` 节点上加 / 减：
@@ -688,7 +694,8 @@ Nyquist 折回成不合谐的杂音（混叠）。所以引擎为每张表预生
 
 `glitcherz --render <工程.glz> <输出.wav>` 不开窗口、不打开音频设备，直接在后台把工程渲成
 立体声 wav，适合批量导出、CI 和脚本。可选参数：`--rate <Hz>`（默认 44100）、
-`--bits 16|24|32f`（默认 24）、`--to <tick>`（截止位置，默认整曲）。
+`--bits 16|24|32f`（默认 24）、`--to <tick>`（截止位置，默认整曲）、`--trust-project`
+（允许读取工程文件夹外的媒体 / SoundFont / 波表 / 插件；默认仅内部）。
 
 ```bash
 glitcherz --render song.glz song.wav --rate 48000 --bits 16 --to 7680

@@ -297,6 +297,7 @@ impl GlitcherZApp {
         );
         processor.set_param(ParamId::SampleGain, gain);
 
+        self.allow_explicit_external(&path_text);
         let before = self.begin_edit();
         if let Some(NodeDoc::Instrument {
             voice: VoiceSpec::Sample { path: doc_path, .. },
@@ -540,6 +541,7 @@ impl GlitcherZApp {
         // S3b: store the library relative to the project folder when it lives
         // under it (the absolute path keeps working for shared libraries).
         let stored_path = self.project().media_path_string(&path);
+        self.allow_explicit_external(&stored_path);
         let before = self.begin_edit();
         if let Some(NodeDoc::Instrument {
             voice:
@@ -686,6 +688,7 @@ impl GlitcherZApp {
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_else(|| path.display().to_string());
+        self.allow_explicit_external(&path_text);
         let before = self.begin_edit();
         if let Some(NodeDoc::Instrument {
             voice: VoiceSpec::Wavetable { custom, .. },

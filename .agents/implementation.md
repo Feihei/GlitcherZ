@@ -64,7 +64,7 @@
 | F-039 | CLI / MCP 命令词汇表（节点参数稳定名 + clip.add） | PATCH / EDIT / IO | `command-vocabulary.md` | 遗留硬阻塞 |
 | F-040 | 剪贴板与复制粘贴（Ctrl+C / Ctrl+V） | EDIT / PATCH / UI | `clipboard.md` | C1–C2 |
 | F-041 | clip 与数据分离（数据池 + 实例引用） | EDIT / PROJ / ENGINE | `clip-data-instances.md` | — |
-| F-042 | 工程信任模型（外部媒体 / SF2 / 插件路径审计） | PROJ / IO | `project-trust.md` | 安全边界 |
+| F-042 | 工程信任模型（外部媒体 / SF2 / 波表 / 插件路径审计） | PROJ / IO | `project-trust.md` | ✅ 安全边界 |
 | F-043 | 用户波表导入（单周期 WAV → 第 5 帧） | VOICE / PROJ | `wavetable-import.md` | ✅ 用户表导入 |
 | F-044 | 聚合 Curve 输入口（每个可控制节点一个黄口） | UI / PATCH / EDIT | `curve-port.md` | — |
 | F-045 | 吸附档位与磁性边界（精确裁剪） | EDIT / UI | `snap-granularity.md` | — |
@@ -1913,3 +1913,14 @@ plan.md 此后只保留未完成项与活跃系列；下列系列的实施记录
 - **Z / B 系列**：不改 `PROJECT_VERSION`、不改单口节点的逐样本行为、**不给 CLAP / VST3 插件效果器开双口**（宿主侧 port 协商是大工程，另立项）、不引入新依赖、不做任意多输入口（只 `0` / `1` 两个）、不做端口间自动降混。
 - **X 系列**：不做编码器（导出 / 录音仍 hound 写 WAV）、Opus / ALAC、元数据展示、流式解码、采样率重采样（`rubato` 未引入）、`PROJECT_VERSION` bump。
 - **I 系列**：不做 vk 节点的和弦 / 琶音器、键条力度分区（y 轴力度）、note repeat、timeline draw 到「音频片段内容编辑」；不改 `StrumOptions` 的模型默认值、不改 `PROJECT_VERSION`、不新增 crate、不动实时线程。
+
+#### 工程信任门禁（F-042，2026-12-07 交付）
+
+- **判定口径**：`glitcherz_model::path_is_external(base_dir, stored)` 是唯一实现；`Project::is_external_path` 只是它的薄包装。相对路径永远可信；绝对路径必须落在 `base_dir` 子树内，未保存工程（`base_dir = None`）的绝对路径一律算外部。
+- **审计**：`Project::external_refs()` 仍返回 `Vec<ExternalRef { kind, path }>`，媒体族覆盖 AudioClip / Sample / DrumKit / SoundFont / Wavetable，`kind = "plugin"` 覆盖 CLAP / VST3；GUI 打开与崩溃恢复都用它生成确认框。
+- **加载边界**：`headless::Media` 新增 `allows_path(stored)`；`AppMedia` 读应用的 `trust_external` + `trusted_paths`（用户显式挑选的单个外部路径），`FreshMedia` 读 `RenderOptions.trust_external`。样本 / SF2 / 鼓组 / 波表 / 音频 clip 在进入解码前返回 `*Error::Blocked`，沿用既有失败回退（样本回内置合成器、SF2 回内置声源、波表回内置 bank、音频 clip 留空）。
+- **插件**：`spawn_instrument` / `spawn_effect` 在 `policy.plugins()` 之后再加 `media.allows_path(path)`；外部且未授权时乐器静音、效果用内置，不 `dlopen`。
+- **GUI**：`GlitcherZApp.trust_external` / `trusted_paths`；打开与恢复先 `external_refs()`，有外部引用则挂 `pending_trust` 并弹 `trust_dialog`，默认 `Open internal only`。`File ▸ Allow External Files…` 重新弹框并 `apply_document()` 重建图。显式 `Load File…` / 插件浏览器挑选只把该路径加入 `trusted_paths`，不自动放行工程内其他外部引用。
+- **CLI / MCP**：`--trust-project` 贯穿 GUI 启动、`--render`、batch `--wav` 与 MCP 启动；MCP `Server.trust_project` 固定在启动参数里，`project_info` 返回 `external_refs` / `trusted`，`render_wav` 用它构造 `RenderOptions`。
+- **测试**：`trust_gate_allows_only_internal_paths_by_default`（相对 / 内部 / 外部 / 授权四态）、`trust_gate_blocks_every_external_loader`（样本 / SF2 / 波表 / 音频 clip 全部先拒绝且报 `Blocked`）、`trust_project_is_opt_in`（CLI 解析）。
+- **门禁**：`cargo fmt --all` / `cargo clippy --workspace --all-targets -D warnings` 干净；`cargo test --workspace` = 1505 passed / 0 failed（沙箱外）。

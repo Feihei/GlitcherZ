@@ -216,6 +216,22 @@ impl GlitcherZApp {
                         ui.close();
                         self.relocate_missing_media();
                     }
+                    // F-042: a project opened internal-only can be granted
+                    // access without reopening it.
+                    let external_refs = self.project().external_refs().len();
+                    if ui
+                        .add_enabled(
+                            !self.trust_external && external_refs > 0,
+                            egui::Button::new("Allow External Files…"),
+                        )
+                        .on_hover_text(
+                            "Read media / SoundFonts / wavetables / plugins outside this project",
+                        )
+                        .clicked()
+                    {
+                        ui.close();
+                        self.request_trust_reauth();
+                    }
                 });
                 ui.menu_button("Edit", |ui| {
                     let undo_text = match self.session.undo_label() {

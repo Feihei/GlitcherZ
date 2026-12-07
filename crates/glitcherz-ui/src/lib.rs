@@ -56,12 +56,12 @@ use glitcherz_engine::{WavetableBank, WavetableError, load_wavetable, wavetable_
 use glitcherz_model::{
     ArpeggiatorParams, AutoParam, AutoPoint, CableKind, ChannelParam, ControlClip, ControlTrack,
     CtrlKind, CurveData, CurveInterp, CurveMapParams, DEFAULT_KEYBOARD_OCTAVE, EffectParams,
-    GraphDoc, LFO_DIVISION_LABELS, LfoParams, LfoWaveform, MAX_ARRANGEMENT_TICKS, MAX_AUTO_TRACKS,
-    MAX_CLIPS_PER_TRACK, MAX_CURVE_POINTS, MAX_KEYBOARD_OCTAVE, MAX_MARKERS, MAX_MIDI_TRACKS,
-    MAX_MIXER_CHANNELS, MAX_NODES, MIN_MIXER_CHANNELS, Marker, MeterMarker, MidiClip,
-    MidiEnvelopeParams, MidiSource, MidiTrack, ModalParams, NodeDoc, NodeParam, Note, OrganParams,
-    PluckParams, PortRef, PortamentoParams, Project, SamplePlayMode, SongLoop, SynthParams,
-    SynthWaveform, TrackKind, VoiceSpec, WavetableCustom, WavetableParams,
+    ExternalRef, GraphDoc, LFO_DIVISION_LABELS, LfoParams, LfoWaveform, MAX_ARRANGEMENT_TICKS,
+    MAX_AUTO_TRACKS, MAX_CLIPS_PER_TRACK, MAX_CURVE_POINTS, MAX_KEYBOARD_OCTAVE, MAX_MARKERS,
+    MAX_MIDI_TRACKS, MAX_MIXER_CHANNELS, MAX_NODES, MIN_MIXER_CHANNELS, Marker, MeterMarker,
+    MidiClip, MidiEnvelopeParams, MidiSource, MidiTrack, ModalParams, NodeDoc, NodeParam, Note,
+    OrganParams, PluckParams, PortRef, PortamentoParams, Project, SamplePlayMode, SongLoop,
+    SynthParams, SynthWaveform, TrackKind, VoiceSpec, WavetableCustom, WavetableParams,
 };
 
 pub mod autosave;
@@ -1689,6 +1689,18 @@ impl FileAction {
     }
 }
 
+/// F-042: a project waiting for the external-reference decision.
+struct TrustRequest {
+    /// `Some` = replace the document with this project (open / recovery);
+    /// `None` = re-authorize the document already on screen.
+    project: Option<Project>,
+    path: Option<PathBuf>,
+    dirty: bool,
+    refs: Vec<ExternalRef>,
+    /// Shown in the dialog: "Open" or "Recover".
+    verb: &'static str,
+}
+
 /// Answer to the unsaved-changes modal (U2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ConfirmChoice {
@@ -1895,6 +1907,9 @@ pub struct GlitcherZApp {
     /// folder? New documents start trusted; opening a project with external
     /// references asks first and defaults to internal-only.
     trust_external: bool,
+    /// F-042: external files the user picked explicitly in this document.
+    /// They stay readable even when the project as a whole is internal-only.
+    trusted_paths: HashSet<PathBuf>,
     /// Status bar message (text + time shown + severity; disappears
     /// automatically after a timeout).
     status_message: Option<(String, Instant, MessageKind)>,
@@ -1921,6 +1936,9 @@ pub struct GlitcherZApp {
     /// Destructive file action parked behind the unsaved-changes modal (U2).
     /// `None` = no dialog.
     pending_file_action: Option<FileAction>,
+    /// F-042: a project (or the current one) waiting for the external-ref
+    /// decision. `None` means no trust modal is open.
+    pending_trust: Option<TrustRequest>,
     /// The window close has been approved: let the viewport request through
     /// instead of prompting again (U2).
     allow_close: bool,
@@ -2302,6 +2320,7 @@ impl GlitcherZApp {
             autosave_clock: autosave::Clock::new(Instant::now()),
             missing_media: Vec::new(),
             trust_external: true,
+            trusted_paths: HashSet::new(),
             status_message: None,
             record_refusal: None,
             record_started_at: None,
@@ -2311,6 +2330,7 @@ impl GlitcherZApp {
             window_title: "GlitcherZ".to_string(),
             title_sent: String::new(),
             pending_file_action: None,
+            pending_trust: None,
             allow_close: false,
             was_playing: false,
             voice_guards: Vec::new(),
@@ -2417,10 +2437,9 @@ impl GlitcherZApp {
             // Startup (`--open`): run it inline. There is no window to update
             // yet, so the blocking banner would buy nothing — and opening
             // here keeps the first painted frame the real project.
-            // F-042: only `--trust-project` pre-authorizes external refs; the
-            // in-app dialog (M3) handles the rest.
-            app.trust_external = config.trust_project;
-            app.do_open_now(path);
+            // F-042: only `--trust-project` pre-authorizes external refs;
+            // otherwise the in-app dialog opens on the first frame.
+            app.do_open_with_trust(path, config.trust_project);
         }
         // R3: one backend enumeration at startup so a project that already
         // binds a device reconnects before the first frame. A failure here is
@@ -2687,6 +2706,7 @@ impl eframe::App for GlitcherZApp {
             && self.recovery.is_empty()
             && self.patch_preset_dialog.is_none()
             && self.patch_preset_manager.is_none()
+            && self.pending_trust.is_none()
         {
             self.handle_keyboard_input(ui.ctx());
         }
@@ -2977,6 +2997,8 @@ impl eframe::App for GlitcherZApp {
         self.recovery_dialog(ui.ctx());
         // S3b: media the opened project cannot find.
         self.missing_media_dialog(ui.ctx());
+        // F-042: the open / recovery decision for external references.
+        self.trust_dialog(ui.ctx());
 
         // U7: the export range modal rides above every panel (the
         // unsaved-changes precedent).
