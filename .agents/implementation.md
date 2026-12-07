@@ -79,6 +79,7 @@
 | F-054 | Patch 视图内联选项按钮（enum/bool 槽） | UI / MIX | `inline-option-buttons.md` | |
 | F-055 | Patch 预设（单节点原位应用 + 图片段实例化 + 预设库菜单 + 插入线中 + 管理模态） | PATCH / VOICE / MIX / PROJ / UI | `preset.md` | M1–M4 ✅ |
 | F-056 | Audio clip 淡入淡出与边界 declick（clip 字段 + 手柄 + 面板） | ENGINE / EDIT / UI | `audio-fade.md` | ✅ |
+| F-057 | 时间码显示（tick → 秒按 tempo 曲线积分） | MODEL / UI | `timecode.md` | |
 
 > 无独立 spec 的历史条目（transport / 文件管理 U2 / U10 / U14 / I 系列 / B2 / W3a–c 等）保留字母别名，不做回溯编号；新特性一律先写 spec 再领号。
 
