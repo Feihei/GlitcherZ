@@ -1957,5 +1957,5 @@ plan.md 此后只保留未完成项与活跃系列；下列系列的实施记录
 - **顺手修掉的一个哑火**：`release_pending_notes()` 原先在 `sequencer.stop()/play()/pause()/seek()` **之后**调用，而那几个方法第一步就把 `pending_offs` 清空——所谓「按音高释放」一直是空操作，内部图实际靠 `note_off_all()` 兜底。四个分支都改成先释放再改状态；内部可闻行为不变，硬件输出这才真的收到音符级 off。
 - **模型**：`MidiTrack.midi_out: Option<String>` 与 `ProjectMetadata.midi_clock_out: bool` 都是 additive（`None` / `false` 不落盘），`PROJECT_VERSION` 不动。
 - **UI**：走带栏新增 `MIDI` 菜单（`Output…` / `All Notes Off`）。`midi_out::sync_midi_out` 每帧把文档推导成 `(port, tracks)` 路由，与上次应用值比对后才动 hub；`bindings_of()` 是纯函数（同端口多轨合并、`Some("")` 视为未绑定）。对话框里换端口 / 勾时钟都是一步 undo（`MIDI Out` / `MIDI Clock`）。
-- **测试**：编码逐字节（note / CC / 弯音三态 / 压力 / 音色切换 / `0xF8` `0xFA` `0xFB` `0xFC`）、掩码门禁（未绑定不入队、解绑立即生效）、力度量化（`0.0` 仍发 1）、时钟栅格（1 秒 = 48 脉冲、全部落在 40 tick 整数倍）、通道传播（sequencer 与 block 两层）、走带消息（Start / Stop / AllNotesOff / 按音高 off）、绑定推导三态。
-- **门禁**：`cargo fmt --all` / `cargo clippy --workspace --all-targets -D warnings` 干净；`cargo test --workspace` = 1537 passed / 0 failed（沙箱外）。
+- **测试**：编码逐字节（note / CC / 弯音三态 / 压力 / 音色切换 / `0xF8` `0xFA` `0xFB` `0xFC`）、掩码门禁（未绑定不入队、解绑立即生效）、力度量化（`0.0` 仍发 1）、时钟栅格（1 秒 = 48 脉冲、全部落在 40 tick 整数倍）、通道传播（sequencer 与 block 两层）、走带消息（Start / Stop / AllNotesOff / 按音高 off）、绑定推导三态、worker 回执（空列表往返、未知端口按名报告）。
+- **门禁**：`cargo fmt --all` / `cargo clippy --workspace --all-targets -D warnings` 干净；`cargo test --workspace` = 1539 passed / 0 failed（沙箱外）。
