@@ -632,6 +632,127 @@ impl GlitcherZApp {
         Ok(loaded.bank)
     }
 
+    /// `Load table…` on a wavetable node (F-043): pick a single-cycle WAV,
+    /// decode it, and swap the processor in place so cables and parameters
+    /// survive. The Inspector and the patch node button share this path.
+    pub(crate) fn pick_wavetable_file(&mut self, doc_id: u64) {
+        let Some(path) = rfd::FileDialog::new()
+            .add_filter("Single-cycle WAV", &["wav"])
+            .pick_file()
+        else {
+            return;
+        };
+        self.load_wavetable_file(doc_id, path);
+    }
+
+    /// [`Self::pick_wavetable_file`] with the file already chosen (and the
+    /// offline/CLI path's entry point when a project references a table).
+    pub(crate) fn load_wavetable_file(&mut self, doc_id: u64, path: PathBuf) {
+        let params = match self.project().graph.node_by_id(doc_id) {
+            Some(NodeDoc::Instrument {
+                voice: VoiceSpec::Wavetable { params, .. },
+                ..
+            }) => *params,
+            _ => {
+                self.set_error("Load failed: node is not a wavetable instrument".to_string());
+                return;
+            }
+        };
+        let Some(engine_id) = self.engine_id(doc_id) else {
+            self.set_error("Load failed: node is not installed".to_string());
+            return;
+        };
+        let loaded = match load_wavetable(&path) {
+            Ok(loaded) => loaded,
+            Err(err) => {
+                self.set_error(format!("Wavetable failed to load: {err}"));
+                return;
+            }
+        };
+        // Store a project-relative path, then key the session cache by the
+        // same resolved path `obtain_wavetable_bank` will look up on reload.
+        let path_text = self.project().media_path_string(&path);
+        let resolved = self.project().resolve_media_path(&path_text);
+        self.wavetable_banks
+            .insert(resolved, Arc::clone(&loaded.bank));
+        let sample_rate = self.engine.info().sample_rate as f32;
+        let mut processor =
+            WavetableProcessor::new(sample_rate).with_bank(Arc::clone(&loaded.bank));
+        for (id, value) in crate::wavetable_param_values(&params) {
+            processor.set_param(id, value);
+        }
+
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| path.display().to_string());
+        let before = self.begin_edit();
+        if let Some(NodeDoc::Instrument {
+            voice: VoiceSpec::Wavetable { custom, .. },
+            ..
+        }) = self.project_mut().graph.node_by_id_mut(doc_id)
+        {
+            *custom = Some(WavetableCustom {
+                path: path_text,
+                name: name.clone(),
+            });
+        }
+        if self
+            .engine
+            .replace_node(engine_id, Box::new(processor))
+            .is_none()
+        {
+            self.session.restore(before);
+            self.set_error("Wavetable swap failed (engine busy) — try again".to_string());
+            return;
+        }
+        self.commit_edit("Load Wavetable", before);
+        let mut message = format!("Loaded {name} as frame 5");
+        if let Some(warning) = loaded.warning {
+            message.push_str(&format!(" — {warning}"));
+        }
+        self.set_message(message);
+    }
+
+    /// `Clear` on a wavetable node: drop the custom path and reinstall the
+    /// built-in 4-frame bank in place. One undo step; no-op without a table.
+    pub(crate) fn clear_wavetable_file(&mut self, doc_id: u64) {
+        let params = match self.project().graph.node_by_id(doc_id) {
+            Some(NodeDoc::Instrument {
+                voice: VoiceSpec::Wavetable { params, custom },
+                ..
+            }) if custom.is_some() => *params,
+            _ => return,
+        };
+        let Some(engine_id) = self.engine_id(doc_id) else {
+            return;
+        };
+        let sample_rate = self.engine.info().sample_rate as f32;
+        let mut processor = WavetableProcessor::new(sample_rate);
+        for (id, value) in crate::wavetable_param_values(&params) {
+            processor.set_param(id, value);
+        }
+        let before = self.begin_edit();
+        if let Some(NodeDoc::Instrument {
+            voice: VoiceSpec::Wavetable { custom, .. },
+            ..
+        }) = self.project_mut().graph.node_by_id_mut(doc_id)
+        {
+            *custom = None;
+        }
+        if self
+            .engine
+            .replace_node(engine_id, Box::new(processor))
+            .is_none()
+        {
+            self.session.restore(before);
+            self.set_error("Wavetable swap failed (engine busy) — try again".to_string());
+            return;
+        }
+        self.commit_edit("Clear Wavetable", before);
+        self.set_message("Wavetable cleared — using the built-in bank".to_string());
+    }
+
     /// Builds a drum kit processor from the document's slots (W1, spec
     /// `drum-kit.md` K9): every slot decodes through the shared sample
     /// cache; a broken file only silences that slot. An empty (or fully

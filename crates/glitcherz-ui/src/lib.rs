@@ -52,7 +52,7 @@ use glitcherz_engine::realtime::{
     empty_clip_table, empty_midi_clip_table, mode_value as curve_mode_value, wavetable_preview,
 };
 use glitcherz_engine::{MidiTarget, Sf2Library, Sf2Preset};
-use glitcherz_engine::{WavetableBank, WavetableError, load_wavetable};
+use glitcherz_engine::{WavetableBank, WavetableError, load_wavetable, wavetable_preview_bank};
 use glitcherz_model::{
     ArpeggiatorParams, AutoParam, AutoPoint, CableKind, ChannelParam, ControlClip, ControlTrack,
     CtrlKind, CurveData, CurveInterp, CurveMapParams, DEFAULT_KEYBOARD_OCTAVE, EffectParams,
@@ -61,7 +61,7 @@ use glitcherz_model::{
     MAX_MIXER_CHANNELS, MAX_NODES, MIN_MIXER_CHANNELS, Marker, MeterMarker, MidiClip,
     MidiEnvelopeParams, MidiSource, MidiTrack, ModalParams, NodeDoc, NodeParam, Note, OrganParams,
     PluckParams, PortRef, PortamentoParams, Project, SamplePlayMode, SongLoop, SynthParams,
-    SynthWaveform, TrackKind, VoiceSpec, WavetableParams,
+    SynthWaveform, TrackKind, VoiceSpec, WavetableCustom, WavetableParams,
 };
 
 pub mod autosave;

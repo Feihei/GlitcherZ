@@ -65,7 +65,7 @@
 | F-040 | 剪贴板与复制粘贴（Ctrl+C / Ctrl+V） | EDIT / PATCH / UI | `clipboard.md` | C1–C2 |
 | F-041 | clip 与数据分离（数据池 + 实例引用） | EDIT / PROJ / ENGINE | `clip-data-instances.md` | — |
 | F-042 | 工程信任模型（外部媒体 / SF2 / 插件路径审计） | PROJ / IO | `project-trust.md` | 安全边界 |
-| F-043 | 用户波表导入（单周期 WAV → 第 5 帧） | VOICE / PROJ | `wavetable-import.md` | 用户表导入 |
+| F-043 | 用户波表导入（单周期 WAV → 第 5 帧） | VOICE / PROJ | `wavetable-import.md` | ✅ 用户表导入 |
 | F-044 | 聚合 Curve 输入口（每个可控制节点一个黄口） | UI / PATCH / EDIT | `curve-port.md` | — |
 | F-045 | 吸附档位与磁性边界（精确裁剪） | EDIT / UI | `snap-granularity.md` | — |
 | F-046 | Clip 属性面板与 clip 右键菜单（F-041 M7 展开；R2 改为属性面板） | EDIT / UI / PROJ | `clip-data-panel.md` | ✅ |

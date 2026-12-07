@@ -518,9 +518,9 @@ Mallets 同一路线），一个引擎覆盖四个预设：
 
 ### 波表合成（Wavetable）
 
-`Wavetable` 是这组声源里唯一「有数据」的一个。它内置四张单周期波形表，`position` 在你的
-演奏下在相邻两张之间做插值——**同一时刻只有一条波形**，不是四个振荡器相加。这是它和
-`Organ` 的根本区别：
+`Wavetable` 的表里「有数据」：默认内置四张单周期波形表，也可以导入一张自己的单周期 WAV
+作为第五张。`position` 在你的演奏下在相邻两张之间插值——**同一时刻只有一条波形**，
+不是多个振荡器相加。这是它和 `Organ` 的根本区别：
 
 | | `Organ` | `Wavetable` |
 | :--- | :--- | :--- |
@@ -536,10 +536,18 @@ Mallets 同一路线），一个引擎覆盖四个预设：
 | `0.00` | 正弦 | 只有基频，最干净 |
 | `0.33` | 三角 | 奇次谐波，幅度按 `1/k²` 快速衰减，圆润 |
 | `0.67` | 锯齿 | 全部谐波，按 `1/k` 衰减，最「亮」 |
-| `1.00` | 方波 | 只有奇次，按 `1/k` 衰减，空心 |
+| `1.00` | 方波（或导入的表） | 只有奇次，按 `1/k` 衰减，空心；导入自定义表后这里就是它 |
 
 中间位置是相邻两张表**逐样本线性插值**的结果，所以从 `0` 慢慢推到 `1` 是一个连续的变形，
 不是四个档位跳变。
+
+**导入自己的波形。** Inspector 的 wavetable 分区和画布节点上都有 `Load table…` /
+`Replace…` / `Clear`：选一个 **mono 单周期 WAV**（16 / 24-bit 整数或 32-bit 浮点，长度
+64–8192 且为 2 的幂）。解码与控制侧 DFT 后，它作为第五张表接在方波后面，把 `position`
+推到 `1` 就能听到它；波形预览也会跟着换成导入的周期。长度不是 2 的幂或超过 8192 时只取
+前面的可用段并提示。工程只保存相对路径，波形数据不入库，所以 `Collect Media` /
+重定位也能带上它；文件缺失时自动回退到内置四张表并给出提示，路径保留，补回文件即可恢复。
+没有导入表时，四张内置表的音色与旧工程逐样本一致。
 
 参数（Inspector 的 wavetable 分区，画布节点上另有 `pos` 一行内联）：
 
@@ -583,7 +591,7 @@ Nyquist 折回成不合谐的杂音（混叠）。所以引擎为每张表预生
 
 | 节点 | 面板内容 |
 | :--- | :--- |
-| 乐器 | 内置合成器的波形与滤波（Low-pass / High-pass / Band-pass / Moog 四级 ladder）、ADSR、滑音；`SoundFont` 的 bank / patch 与文件；`Sample` 的根音、增益，以及**播放窗口**（波形图上四条可拖标记：起始 / 循环起 / 循环止 / 结束，外加循环模式 Off / Forward / Ping-pong）；`Drum Kit` 的每个槽位（触发键写作 `C2 · 36`，可直接拖动换键）；`Mallet` 的预设下拉与 decay / beating / hardness / brightness / gain；`Pluck` 的 decay / damping / brightness / release / gain；`Organ` 的 3×3 drawbar 网格（每根 0–8 级）、打击泛音（电平 / 衰减 / 2nd·3rd）与 attack / release / gain；`Wavetable` 的 `position` 滑杆 + **一个周期的波形预览** + attack / release / gain |
+| 乐器 | 内置合成器的波形与滤波（Low-pass / High-pass / Band-pass / Moog 四级 ladder）、ADSR、滑音；`SoundFont` 的 bank / patch 与文件；`Sample` 的根音、增益，以及**播放窗口**（波形图上四条可拖标记：起始 / 循环起 / 循环止 / 结束，外加循环模式 Off / Forward / Ping-pong）；`Drum Kit` 的每个槽位（触发键写作 `C2 · 36`，可直接拖动换键）；`Mallet` 的预设下拉与 decay / beating / hardness / brightness / gain；`Pluck` 的 decay / damping / brightness / release / gain；`Organ` 的 3×3 drawbar 网格（每根 0–8 级）、打击泛音（电平 / 衰减 / 2nd·3rd）与 attack / release / gain；`Wavetable` 的 `Load table…` / `Clear` 文件行、position 滑杆 + **一个周期的波形预览** + attack / release / gain |
 | 效果 | 该效果的全部参数；插件效果用插件自己的 GUI（`Open Editor`） |
 | `Mixer` | 通道条：每路推子、声像、静音、独奏、电平表，加 / 减通道；输出级的声像与静音 |
 | 插件乐器 | 参数列表（可右键接到自动化）+ `Open Editor` |

@@ -275,6 +275,14 @@ impl GlitcherZApp {
                     // cables and parameters.
                     self.pick_sample_file(node);
                 }
+                patch::PatchAction::LoadWavetable { node } => {
+                    // F-043: one dialog and one undo step, shared with the
+                    // Inspector's `Load table…`.
+                    self.pick_wavetable_file(node);
+                }
+                patch::PatchAction::ClearWavetable { node } => {
+                    self.clear_wavetable_file(node);
+                }
                 patch::PatchAction::LoadDrumSamples { node } => {
                     // W1: append wav files as kit slots with free MIDI keys.
                     self.pick_drum_samples(node);

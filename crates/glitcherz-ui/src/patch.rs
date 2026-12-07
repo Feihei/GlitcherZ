@@ -873,6 +873,16 @@ pub enum PatchAction {
     LoadSample {
         node: u64,
     },
+    /// F-043: open the single-cycle WAV dialog for an existing wavetable node
+    /// and install it as the 5th frame. Same function as the Inspector button.
+    LoadWavetable {
+        node: u64,
+    },
+    /// F-043: drop a wavetable node's custom path and restore the built-in
+    /// bank. Same function as the Inspector's `Clear` button.
+    ClearWavetable {
+        node: u64,
+    },
     /// Open a multi-select wav dialog for an existing drum-kit node (W1).
     /// New files are appended as slots with free MIDI keys; the node keeps
     /// its id and cables, and the engine processor is rebuilt in place.
@@ -1204,6 +1214,35 @@ fn node_action_buttons(id: PatchId, row: usize, deps: &PatchDeps) -> Vec<NodeAct
                         hover: "Pick an audio file for this node",
                         action: PatchAction::LoadSample { node: doc_id },
                     }]
+                } else {
+                    Vec::new()
+                };
+            }
+            if let Some(NodeDoc::Instrument {
+                voice: VoiceSpec::Wavetable { custom, .. },
+                ..
+            }) = deps.doc.node_by_id(doc_id)
+            {
+                return if row == 0 {
+                    let loaded = custom.as_ref().is_some_and(|t| !t.path.is_empty());
+                    vec![
+                        NodeAction {
+                            label: if loaded {
+                                "Replace…"
+                            } else {
+                                "Load table…"
+                            },
+                            enabled: true,
+                            hover: "Pick a mono single-cycle WAV as frame 5",
+                            action: PatchAction::LoadWavetable { node: doc_id },
+                        },
+                        NodeAction {
+                            label: "Clear",
+                            enabled: loaded,
+                            hover: "Back to the built-in bank",
+                            action: PatchAction::ClearWavetable { node: doc_id },
+                        },
+                    ]
                 } else {
                     Vec::new()
                 };
@@ -8447,6 +8486,42 @@ mod tests {
         // panicking (the strip loop can outlive a channel removal by a frame).
         assert_eq!(inline_doc_value(&node, InlineParam::MixerGain(9)).0, 0.0);
         assert_eq!(inline_doc_value(&node, InlineParam::MixerMute(9)).0, 0.0);
+    }
+
+    /// F-043: the wavetable box owns a Load/Clear pair; Clear stays disabled
+    /// until a custom table is actually referenced.
+    #[test]
+    fn wavetable_node_owns_table_actions() {
+        let mut project = Project::default();
+        let node = project.graph.next_node_id();
+        project.graph.nodes.push(NodeDoc::Instrument {
+            node_id: node,
+            track: 0,
+            voice: VoiceSpec::Wavetable {
+                params: glitcherz_model::WavetableParams::default(),
+                custom: None,
+            },
+            synth: glitcherz_model::SynthParams::default(),
+        });
+        let deps = PatchDeps {
+            input: Default::default(),
+            doc: &project.graph,
+            track_count: 1,
+            track_name: &|_, _| String::new(),
+            auto_count: 0,
+            audio_count: 0,
+            auto_options: &|_| Vec::new(),
+            plugin_inline: &|_| Vec::new(),
+            sf2_presets: &|_| Vec::new(),
+        };
+        let row = node_action_buttons(PatchId::Node(node), 0, &deps);
+        assert_eq!(row.len(), 2);
+        assert_eq!(row[0].label, "Load table…");
+        assert!(!row[1].enabled);
+        assert!(matches!(
+            row[0].action,
+            PatchAction::LoadWavetable { node: target } if target == node
+        ));
     }
 
     /// U13: a SoundFont node is self-sufficient. Its box carries the file

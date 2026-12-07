@@ -290,13 +290,13 @@ impl GlitcherZApp {
                     .node_by_id(instr_id)
                     .and_then(|n| match n {
                         NodeDoc::Instrument {
-                            voice: VoiceSpec::Wavetable { params, .. },
+                            voice: VoiceSpec::Wavetable { params, custom },
                             ..
-                        } => Some(*params),
+                        } => Some((*params, custom.clone())),
                         _ => None,
                     });
-                if let Some(params) = wavetable_state {
-                    self.wavetable_section(ui, instr_id, &params);
+                if let Some((params, custom)) = wavetable_state {
+                    self.wavetable_section(ui, instr_id, &params, custom.as_ref());
                 }
                 // Effects are added from the graph only (Add ▸ Effect, or the
                 // cable-midpoint insert — spec `plugin-browser.md` D12); the
@@ -2194,12 +2194,50 @@ impl GlitcherZApp {
         ui: &mut egui::Ui,
         doc_id: u64,
         params: &glitcherz_model::WavetableParams,
+        custom: Option<&glitcherz_model::WavetableCustom>,
     ) {
         ui.separator();
         ui.add_space(4.0);
         ui.horizontal(|ui| {
             ui.strong("Wavetable");
             ui.weak("— sine → triangle → saw → square; velocity sets the level");
+        });
+
+        // F-043: the table is a media reference like a sample or SoundFont;
+        // both buttons run the same functions the patch node uses.
+        ui.horizontal(|ui| {
+            match custom {
+                Some(table) if !table.path.is_empty() => {
+                    let name = if table.name.is_empty() {
+                        table.path.clone()
+                    } else {
+                        table.name.clone()
+                    };
+                    ui.label(format!("File: {name}")).on_hover_text(&table.path);
+                    if ui
+                        .button("Clear")
+                        .on_hover_text("Back to the built-in bank")
+                        .clicked()
+                    {
+                        self.clear_wavetable_file(doc_id);
+                    }
+                }
+                _ => {
+                    ui.weak("Built-in bank (4 frames)");
+                }
+            }
+            let caption = if custom.is_some() {
+                "Replace…"
+            } else {
+                "Load table…"
+            };
+            if ui
+                .button(caption)
+                .on_hover_text("Pick a mono single-cycle WAV as frame 5")
+                .clicked()
+            {
+                self.pick_wavetable_file(doc_id);
+            }
         });
 
         // One cycle at the current position. The shape *is* the instrument, so
@@ -2209,7 +2247,15 @@ impl GlitcherZApp {
         let painter = ui.painter_at(rect);
         painter.rect_filled(rect, 3.0, ui.visuals().extreme_bg_color);
         let mut cycle = [0.0f32; 192];
-        crate::wavetable_preview(params.position, &mut cycle);
+        let resolved = custom.map(|table| self.project().resolve_media_path(&table.path));
+        let bank = resolved
+            .as_ref()
+            .and_then(|path| self.wavetable_banks.get(path));
+        if let Some(bank) = bank {
+            crate::wavetable_preview_bank(params.position, &mut cycle, bank);
+        } else {
+            crate::wavetable_preview(params.position, &mut cycle);
+        }
         let mid = rect.center().y;
         let half = rect.height() * 0.42;
         let points: Vec<egui::Pos2> = cycle
@@ -2234,7 +2280,7 @@ impl GlitcherZApp {
                 1.0,
                 ParamId::WavetablePosition,
                 "wavetable-position",
-                "0 = sine, 0.33 = triangle, 0.67 = saw, 1 = square",
+                "0 = sine, 0.33 = triangle, 0.67 = saw, 1 = square (or the imported frame)",
             ),
             (
                 "Attack",

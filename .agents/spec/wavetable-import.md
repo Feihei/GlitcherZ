@@ -1,7 +1,7 @@
 # 用户波表导入（Wavetable Import）
 
 > ID: F-043 · 域: VOICE / PROJ
-> 状态：实施中（2026-11-11 立项，2026-12-06 按节点图架构修订）
+> 状态：已交付（2026-11-11 立项，2026-12-06 M1–M3 交付）
 > 关联：`wavetable-instrument.md`（S3-D2/D3/D10）、`media.md`
 
 ## 1. 问题
