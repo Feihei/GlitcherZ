@@ -149,6 +149,7 @@ mod tests {
         let mut track = MidiTrack {
             name: name.to_string(),
             clips: Vec::new(),
+            midi_out: None,
         };
         let mut clip = MidiClip::default();
         clip.legacy_sequence.notes.push(Note {
@@ -190,6 +191,7 @@ mod tests {
         let blank = MidiTrack {
             name: "blank".to_string(),
             clips: vec![MidiClip::default()],
+            midi_out: None,
         };
         assert!(is_empty_track(&blank, &[]));
         assert!(!is_empty_track(&track_with_notes("lead"), &[]));

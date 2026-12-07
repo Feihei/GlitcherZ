@@ -2847,6 +2847,11 @@ pub struct MidiTrack {
     /// Clips on the arrangement timeline (≤ [`MAX_CLIPS_PER_TRACK`], D15).
     #[serde(default)]
     pub clips: Vec<MidiClip>,
+    /// Hardware MIDI output port (F-058, spec `midi-output.md`): the backend's
+    /// **port name**, or `None` for internal-only playback. Machine-specific,
+    /// but saved with the project — a missing port is reported, never fatal.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub midi_out: Option<String>,
 }
 
 /// Node parameter address for automation (U4c, spec
@@ -8373,6 +8378,11 @@ pub struct ProjectMetadata {
     /// like the single-meter behavior.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub meter_markers: Vec<MeterMarker>,
+    /// Send MIDI clock (24 ppqn) plus start / continue / stop to every port a
+    /// track is bound to (F-058, spec `midi-output.md` D8). Off by default:
+    /// slaved gear may start arpeggiating as soon as clock arrives.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub midi_clock_out: bool,
 }
 
 /// A mid-song meter change (Met M3). See [`ProjectMetadata::meter_markers`].
@@ -8436,6 +8446,7 @@ impl Default for ProjectMetadata {
             markers: Vec::new(),
             time_signature: TimeSignature::COMMON,
             meter_markers: Vec::new(),
+            midi_clock_out: false,
         }
     }
 }
@@ -9314,6 +9325,62 @@ mod tests {
         ] {
             assert!(text.contains("muted:true"), "mute must persist: {text}");
         }
+    }
+
+    /// F-058: a track's MIDI output port is an additive optional field. An
+    /// unbound track writes no key at all (older documents and readers are
+    /// untouched); a bound one round-trips its port name.
+    #[test]
+    fn midi_out_binding_is_optional_and_round_trips() {
+        let plain = MidiTrack::default();
+        let text = ron::ser::to_string(&plain).expect("serialize");
+        assert!(
+            !text.contains("midi_out"),
+            "an unbound track must not write the key: {text}"
+        );
+        let back: MidiTrack = ron::from_str(&text).expect("deserialize");
+        assert_eq!(back.midi_out, None, "a missing key means internal only");
+
+        let bound = MidiTrack {
+            midi_out: Some("Digitakt".to_string()),
+            ..MidiTrack::default()
+        };
+        let text = ron::ser::to_string(&bound).expect("serialize");
+        assert!(
+            text.contains("midi_out:Some(\"Digitakt\")"),
+            "the port name must persist: {text}"
+        );
+        let back: MidiTrack = ron::from_str(&text).expect("deserialize");
+        assert_eq!(back.midi_out.as_deref(), Some("Digitakt"));
+    }
+
+    /// F-058: the clock flag is opt-in and additive — an old document without
+    /// the key loads with clock off.
+    #[test]
+    fn midi_clock_out_is_opt_in() {
+        let plain = super::ProjectMetadata::default();
+        assert!(!plain.midi_clock_out);
+        let text = ron::ser::to_string(&plain).expect("serialize");
+        assert!(
+            !text.contains("midi_clock_out"),
+            "clock off must not write the key: {text}"
+        );
+
+        let on = super::ProjectMetadata {
+            midi_clock_out: true,
+            ..super::ProjectMetadata::default()
+        };
+        let text = ron::ser::to_string(&on).expect("serialize");
+        assert!(
+            text.contains("midi_clock_out:true"),
+            "clock must persist: {text}"
+        );
+        let back: super::ProjectMetadata = ron::from_str(&text).expect("deserialize");
+        assert!(back.midi_clock_out);
+
+        let old: super::ProjectMetadata =
+            ron::from_str("(name:\"x\", tempo_bpm:90.0)").expect("an old file should parse");
+        assert!(!old.midi_clock_out, "a missing key means no clock");
     }
 
     // E1: a v7 node (sibling `delay` payload) still parses, and the migration

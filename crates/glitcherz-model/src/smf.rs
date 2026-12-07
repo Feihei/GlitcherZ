@@ -710,6 +710,7 @@ fn parse_track(
     Ok(MidiTrack {
         name,
         clips: split_into_clips(notes, ctrls),
+        midi_out: None,
     })
 }
 
@@ -894,6 +895,7 @@ mod tests {
             vec![MidiTrack {
                 name: "dense".to_string(),
                 clips: vec![clip],
+                midi_out: None,
             }],
             120.0,
         ));
@@ -963,6 +965,7 @@ mod tests {
             vec![MidiTrack {
                 name: "lead".into(),
                 clips: vec![clip],
+                midi_out: None,
             }],
             120.0,
         );
@@ -1033,6 +1036,7 @@ mod tests {
             vec![MidiTrack {
                 name: "ctrl".into(),
                 clips: vec![clip],
+                midi_out: None,
             }],
             120.0,
         );
@@ -1095,6 +1099,7 @@ mod tests {
             vec![MidiTrack {
                 name: "one-byte".into(),
                 clips: vec![clip],
+                midi_out: None,
             }],
             120.0,
         );
