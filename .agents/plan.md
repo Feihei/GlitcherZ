@@ -353,7 +353,7 @@ Spec：`spec/timecode.md`（D1–D8 + 验收）。
 - **按曲线积分，不按 base 乘法**：`Project::sec_per_tick()` 只认 base BPM，而 U3b 的 tempo 曲线会在播放中改写 transport；换算必须复刻 `evaluate_automation` 的求解顺序（每轨取首个覆盖 tick 的 clip、多轨按文档顺序后者胜出、无覆盖回落 base、经电缆 map 的 log 轴）。
 - **范围**：模型 `TempoMap`（只在 tempo clip 覆盖段按 32 tick 细分，空白段按 base 速率一次算完）+ App 侧 `Arc::ptr_eq` 缓存 + 状态栏 `Pos {bar}.{beat} · {m:ss.mmm}`，删 `Uptime`。
 - **不做**：秒 → tick 逆函数、按时间 seek、SMPTE / drop-frame、标尺时间刻度。
-- **状态**：实施中。
+- **状态**：已交付（2026-12-07），M1 / M2 两个 commit；实施要点见 `implementation.md` F-057。
 
 ## 历史系列索引
 

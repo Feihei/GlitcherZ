@@ -87,7 +87,12 @@ impl GlitcherZApp {
 
     pub(crate) fn status_panel(&mut self, ui: &mut egui::Ui) {
         let info = self.engine.info().clone();
-        let position = self.engine.position_seconds();
+        // F-057: the song's own position in wall-clock terms. The old
+        // `Uptime` figure was the audio callback's runtime (it keeps
+        // rendering silent blocks), so it said nothing about the song.
+        let ticks = self.engine.musical_ticks();
+        let seconds = self.tempo_map().seconds_at(f64::from(ticks));
+        let (bar, beat) = self.project().bar_beat_at(ticks.max(0.0) as u32);
         let note_text = self
             .current_note
             .map(note_name)
@@ -171,17 +176,16 @@ impl GlitcherZApp {
                 ui.separator();
                 ui.label(format!("Keys → {keys_text}"));
                 ui.separator();
-                // Musical transport position (bar.beat, from the sequencer's tick counter —
-                // frozen while stopped). The raw seconds counter is engine uptime (audio
-                // callback keeps rendering silent blocks), kept as a secondary diagnostic.
-                let ticks = self.engine.musical_ticks();
-                // U3a / Met M4: bar number and beat both follow the document's meter
-                // **segments**, so 6/8 counts six beats while 3/4 counts three,
-                // and a mid-song change keeps the numbering continuous.
-                let (bar, beat) = self.project().bar_beat_at(ticks.max(0.0) as u32);
-                ui.label(format!("Pos {}.{}", bar + 1, beat + 1));
-                ui.separator();
-                ui.label(format!("Uptime {:.1} s", position));
+                // F-057: `bar.beat` (meter-aware, U3a/Met M4) plus the song
+                // time integrated over the tempo curve. Both come from the
+                // sequencer's tick counter, so they freeze together when
+                // stopped.
+                ui.label(format!(
+                    "Pos {}.{} · {}",
+                    bar + 1,
+                    beat + 1,
+                    format_timecode(seconds)
+                ));
                 // spec `snap.md` S3 + F-045 D13: the active grid is always
                 // visible, and the Ctrl override takes the slot over with a
                 // warning colour while it is held — a drop that stopped
@@ -227,5 +231,45 @@ impl GlitcherZApp {
         });
         // Chrome: hovering the status bar releases any editor's focus.
         self.focus_router.register_neutral(response.response.rect);
+    }
+}
+
+/// F-057 D7: `m:ss.mmm`, or `h:mm:ss.mmm` past an hour.
+///
+/// Rounds to milliseconds **before** splitting, so 59.9996 s reads `1:00.000`
+/// instead of `0:60.000`. Non-finite or negative input clamps to zero.
+fn format_timecode(seconds: f64) -> String {
+    if !seconds.is_finite() || seconds <= 0.0 {
+        return "0:00.000".to_string();
+    }
+    let total_ms = (seconds * 1000.0).round() as u64;
+    let ms = total_ms % 1000;
+    let total_s = total_ms / 1000;
+    let s = total_s % 60;
+    let m = (total_s / 60) % 60;
+    let h = total_s / 3600;
+    if h > 0 {
+        format!("{h}:{m:02}:{s:02}.{ms:03}")
+    } else {
+        format!("{m}:{s:02}.{ms:03}")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::format_timecode;
+
+    #[test]
+    fn timecode_formats_minutes_and_hours() {
+        assert_eq!(format_timecode(0.0), "0:00.000");
+        assert_eq!(format_timecode(0.5), "0:00.500");
+        assert_eq!(format_timecode(12.3456), "0:12.346");
+        // Rounding must carry into the seconds field, not print `0:60.000`.
+        assert_eq!(format_timecode(59.9996), "1:00.000");
+        assert_eq!(format_timecode(3600.0), "1:00:00.000");
+        assert_eq!(format_timecode(3725.25), "1:02:05.250");
+        // Poisoned input never reaches the label as garbage.
+        assert_eq!(format_timecode(f64::NAN), "0:00.000");
+        assert_eq!(format_timecode(-5.0), "0:00.000");
     }
 }

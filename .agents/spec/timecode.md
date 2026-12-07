@@ -1,7 +1,7 @@
 # 时间码显示（tick ↔ 秒，按 tempo 曲线积分）
 
 > ID: F-057 · 域: MODEL / UI
-> 状态：实施中（2026-12-07 立项）
+> 状态：已交付（2026-12-07 立项并交付，M1–M2）
 > 关联：`tempo-meter.md`（U3b tempo 曲线 / `Timeline In`）、`control-tracks.md`（曲线投递窗口）、`curve-map.md`（归一化 → BPM 的 log 映射）
 
 ## 1. 问题

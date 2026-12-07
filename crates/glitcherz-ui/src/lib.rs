@@ -61,7 +61,7 @@ use glitcherz_model::{
     MAX_MIDI_TRACKS, MAX_MIXER_CHANNELS, MAX_NODES, MIN_MIXER_CHANNELS, Marker, MeterMarker,
     MidiClip, MidiEnvelopeParams, MidiSource, MidiTrack, ModalParams, NodeDoc, NodeParam, Note,
     OrganParams, PluckParams, PortRef, PortamentoParams, Project, SamplePlayMode, SongLoop,
-    SynthParams, SynthWaveform, TrackKind, VoiceSpec, WavetableCustom, WavetableParams,
+    SynthParams, SynthWaveform, TempoMap, TrackKind, VoiceSpec, WavetableCustom, WavetableParams,
 };
 
 pub mod autosave;
@@ -2032,6 +2032,10 @@ pub struct GlitcherZApp {
     /// decoded `Arc<SampleData>`. Every sample instrument shares it, so
     /// reinstall / undo / document reload never re-reads a wav.
     sample_library: SampleLibrary,
+    /// F-057: cached tick → seconds map plus the document it was built from.
+    /// Rebuilt only when the session's `Arc<Project>` identity changes, so the
+    /// status bar can ask every frame without re-integrating the tempo curve.
+    time_map: Option<(Arc<Project>, TempoMap)>,
     /// Decoded user wavetable banks (F-043): resolved path → immutable bank.
     /// No LRU by design — the feature does not do cache eviction.
     wavetable_banks: HashMap<PathBuf, Arc<WavetableBank>>,
@@ -2358,6 +2362,7 @@ impl GlitcherZApp {
             sf2_preset_names: HashMap::new(),
             blocking_job: None,
             sample_library: SampleLibrary::new(),
+            time_map: None,
             wavetable_banks: HashMap::new(),
             plugin_editor: None,
             plugin_editor_wants_open: false,
@@ -2532,6 +2537,25 @@ impl GlitcherZApp {
     /// ```
     pub fn begin_edit(&self) -> std::sync::Arc<Project> {
         self.session.project_arc()
+    }
+
+    /// F-057: the tick → seconds map for the document on screen.
+    ///
+    /// Rebuilt only when the session's `Arc<Project>` identity changes (any
+    /// edit, undo, open or recovery), so asking every frame costs a pointer
+    /// compare. Integration stays proportional to the tempo automation's
+    /// length, not the song's.
+    pub(crate) fn tempo_map(&mut self) -> &TempoMap {
+        let current = self.session.project_arc();
+        let stale = self
+            .time_map
+            .as_ref()
+            .is_none_or(|(source, _)| !Arc::ptr_eq(source, &current));
+        if stale {
+            let map = current.tempo_map();
+            self.time_map = Some((current, map));
+        }
+        &self.time_map.as_ref().expect("just built").1
     }
 
     /// Records the edit started by [`GlitcherZApp::begin_edit`] as one undo step.

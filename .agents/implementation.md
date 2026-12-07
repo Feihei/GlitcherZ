@@ -79,7 +79,7 @@
 | F-054 | Patch 视图内联选项按钮（enum/bool 槽） | UI / MIX | `inline-option-buttons.md` | |
 | F-055 | Patch 预设（单节点原位应用 + 图片段实例化 + 预设库菜单 + 插入线中 + 管理模态） | PATCH / VOICE / MIX / PROJ / UI | `preset.md` | M1–M4 ✅ |
 | F-056 | Audio clip 淡入淡出与边界 declick（clip 字段 + 手柄 + 面板） | ENGINE / EDIT / UI | `audio-fade.md` | ✅ |
-| F-057 | 时间码显示（tick → 秒按 tempo 曲线积分） | MODEL / UI | `timecode.md` | |
+| F-057 | 时间码显示（tick → 秒按 tempo 曲线积分） | MODEL / UI | `timecode.md` | ✅ |
 
 > 无独立 spec 的历史条目（transport / 文件管理 U2 / U10 / U14 / I 系列 / B2 / W3a–c 等）保留字母别名，不做回溯编号；新特性一律先写 spec 再领号。
 
@@ -1936,3 +1936,13 @@ plan.md 此后只保留未完成项与活跃系列；下列系列的实施记录
 - **M2c 面板**：`Clip` 面板的 audio 段新增 `Gain` / `Fade in` / `Fade out`（`DragValue`，fade 上限 = 窗口长度，`gesture_done = !response.dragged()` 关闭合并步）。`gain` 字段自 U6 起就有、一直没 UI，这次一并暴露。
 - **测试**：引擎 `declick_suppresses_the_head_step` / `..._tail_step` / `declick_does_not_touch_a_mid_window_block`、`fade_in_is_linear_in_seconds` / `fade_out_is_linear_to_the_window_end`、`fades_longer_than_the_window_meet_in_a_triangle`、`non_finite_fades_fall_back_to_the_declick`；模型 RON 往返（零值不落盘）+ validate 三态；时间轴 `fades_are_audio_only`。
 - **门禁**：`cargo fmt --all` / `cargo clippy --workspace --all-targets -D warnings` 干净；`cargo test --workspace` = 1513 passed / 0 failed（沙箱外；期间一次 `LNK1104` 为链接器偶发占用，单跑即通过）。
+
+#### 时间码显示（F-057，2026-12-07 交付）
+
+- **为什么不是乘法**：`Project::sec_per_tick()` 只认 base BPM，而 U3b 的 tempo 曲线会在播放中改写 transport；状态栏原来的 `Uptime` 是音频回调的运行时长（一直跑空块），与歌曲位置无关。
+- **求解顺序复刻**（`model/src/lib.rs`）：`Project::tempo_bpm_at(tick)` 按引擎 `evaluate_automation` 的规则——每条 control 轨取**第一个**覆盖 tick 的 clip（`control_clip_value_at` 复刻 `RtControlClip::value_at_absolute`：`span == 0` / `muted` / 越界不命中，`loop` 取相位，无 `loop` 越过 `length_ticks` 不命中），轨道按文档顺序遍历因此**后者胜出**，全无覆盖回落 base BPM；归一化值经该电缆的 `map`（用户改过用 `CableDoc.map`，否则 `AutoParam::Tempo.default_map` = `log(20, 300)`）。
+- **`TempoMap`**：`new(&Project)` 只在 tempo clip 的覆盖范围（合并后的区间）内按 `STEP_TICKS = 32` 细分，取中点 BPM 做矩形积分；区间外按 base 速率一次跨过，因此长曲不因时间码变慢。`seconds_at(tick)` 二分查表 + 段内线性插值，O(log n)；超过最后一个 mark 按 base 速率外推，非有限输入返回 0，不 panic。精度定位「显示级」——引擎本身每块才采一次曲线。
+- **缓存**：`GlitcherZApp.time_map: Option<(Arc<Project>, TempoMap)>`，`Arc::ptr_eq` 变了才重建（编辑 / 撤销 / 打开 / 恢复各一次），状态栏每帧只做指针比较。
+- **显示**：状态栏改为 `Pos {bar}.{beat} · {m:ss.mmm}`，`bar.beat` 仍走 `bar_beat_at`（拍号分段感知）；`format_timecode` 先四舍五入到毫秒再拆字段（`59.9996 → 1:00.000`），≥ 1 小时带小时位，非有限 / 负值回落 `0:00.000`。`Uptime` 标签删除。
+- **测试**：`time_map_without_a_curve_is_the_base_tempo`（960 tick = 0.5 s、无自动化只有 2 个 mark）、`tempo_curve_drives_the_time_map`（200 BPM 下 960 tick = 0.3 s）、`tempo_map_follows_track_order_and_gaps`（双轨覆盖 + 回落 base）、`muted_tempo_clip_is_ignored`（且不再细分）、`looped_tempo_clip_repeats_its_phase`（相位重复、去掉 `loop` 后越界回落）、`timecode_formats_minutes_and_hours`（进位、小时、NaN、负值）。
+- **门禁**：`cargo fmt --all` / `cargo clippy --workspace --all-targets -D warnings` 干净；`cargo test --workspace` = 1519 passed / 0 failed（沙箱外；首跑 `LNK1104` 为链接器偶发占用，重跑即过）。
