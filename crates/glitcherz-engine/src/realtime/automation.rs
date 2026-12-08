@@ -7,9 +7,6 @@
 //! (`ExecPlan::auto_routes`), and the delivery window is decided by the
 //! [`RtControlClip`] placement (nothing is delivered outside the span).
 
-/// Anchor capacity limit for a single curve (capacity constraint via `Copy`; truncated beyond capacity).
-pub const MAX_AUTO_POINTS: usize = 64;
-
 /// Total number of control track entities (D12; the model layer's
 /// `Vec<ControlTrack>` shares this limit).
 pub const MAX_AUTO_TRACKS: usize = 16;
@@ -40,14 +37,19 @@ pub enum RtCurveInterp {
 /// Anchors are sorted by tick ascending; values are interpolated between
 /// adjacent anchors (per [`RtCurveInterp`]) and held at the endpoint values
 /// outside the range.
-#[derive(Debug, Clone, Copy, PartialEq)]
+///
+/// **Ownership (F-060 T1)**: the anchor list is a `Vec` owned by the control
+/// side, exactly like [`crate::realtime::RtMidiClip`]'s notes — built where
+/// allocation is allowed, read-only on the audio thread, dropped on the
+/// control thread after the displaced clip table rides the trash queue. The
+/// anchor cap is the document's (`glitcherz_model::MAX_CURVE_POINTS`): the
+/// engine never truncates, so a curve that validates loads whole.
+#[derive(Debug, Clone, PartialEq)]
 pub struct RtAutomation {
     /// Whether enabled.
     pub enabled: bool,
-    /// Anchors (the first `point_count` are valid, sorted by tick ascending).
-    pub points: [RtAutoPoint; MAX_AUTO_POINTS],
-    /// Number of valid anchors.
-    pub point_count: usize,
+    /// Anchors, sorted by tick ascending.
+    pub points: Vec<RtAutoPoint>,
     /// Interpolation between anchors (U12).
     pub interp: RtCurveInterp,
 }
@@ -56,25 +58,23 @@ impl Default for RtAutomation {
     fn default() -> Self {
         Self {
             enabled: true,
-            points: [RtAutoPoint::default(); MAX_AUTO_POINTS],
-            point_count: 0,
+            points: Vec::new(),
             interp: RtCurveInterp::Linear,
         }
     }
 }
 
 impl RtAutomation {
-    /// Appends an anchor (the caller guarantees tick-ascending order; silently dropped beyond capacity).
+    /// Appends an anchor (the caller guarantees tick-ascending order).
+    ///
+    /// **Control thread only** — appending may grow the vector.
     pub fn push(&mut self, point: RtAutoPoint) {
-        if self.point_count < MAX_AUTO_POINTS {
-            self.points[self.point_count] = point;
-            self.point_count += 1;
-        }
+        self.points.push(point);
     }
 
     /// Whether the curve is active (enabled and has anchors).
     pub fn is_active(&self) -> bool {
-        self.enabled && self.point_count > 0
+        self.enabled && !self.points.is_empty()
     }
 
     /// Returns the value at `tick` (a position already reduced modulo the
@@ -86,7 +86,7 @@ impl RtAutomation {
         if !self.is_active() {
             return None;
         }
-        sample_curve(&self.points[..self.point_count], self.interp, tick)
+        sample_curve(&self.points, self.interp, tick)
     }
 }
 
@@ -193,8 +193,11 @@ fn sample_smooth(points: &[RtAutoPoint], tick: f64) -> Option<f32> {
 }
 
 /// A control (automation) clip placed on the arrangement timeline
-/// (mirrors `glitcherz_model::ControlClip`, fixed-capacity `Copy`; D15/D17).
-#[derive(Debug, Clone, Copy, PartialEq)]
+/// (mirrors `glitcherz_model::ControlClip`; D15/D17).
+///
+/// Not `Copy` since F-060 T1: the anchor list is heap-owned (`Vec`), so the
+/// clip is moved — never copied — and only ever read on the audio thread.
+#[derive(Debug, Clone, PartialEq)]
 pub struct RtControlClip {
     /// Absolute start position on the arrangement (in ticks).
     pub start_ticks: u32,
@@ -271,7 +274,7 @@ impl RtControlClip {
 
 #[cfg(test)]
 mod tests {
-    use super::{MAX_AUTO_POINTS, RtAutoPoint, RtAutomation, RtControlClip, RtCurveInterp};
+    use super::{RtAutoPoint, RtAutomation, RtControlClip, RtCurveInterp};
 
     fn curve(points: &[(u32, f32)]) -> RtAutomation {
         let mut auto = RtAutomation {
@@ -335,21 +338,32 @@ mod tests {
         auto.enabled = false;
         assert!(auto.value_at(10.0).is_none());
         auto.enabled = true;
-        auto.points = [RtAutoPoint::default(); MAX_AUTO_POINTS];
-        auto.point_count = 0;
+        auto.points.clear();
         assert!(auto.value_at(10.0).is_none());
     }
 
+    /// F-060 T1: the engine no longer truncates — a curve at the document cap
+    /// (`glitcherz_model::MAX_CURVE_POINTS` = 512) loads whole, and a curve
+    /// beyond it is not silently shortened by the runtime either (the document
+    /// validator is the single gate).
     #[test]
-    fn push_truncates_at_capacity() {
+    fn a_full_document_curve_loads_whole() {
+        // `glitcherz_model::MAX_CURVE_POINTS` (the engine does not depend
+        // on the model crate; keep the number in step with it).
+        let cap = 512;
         let mut auto = RtAutomation::default();
-        for i in 0..(MAX_AUTO_POINTS + 10) {
+        for i in 0..cap {
             auto.push(RtAutoPoint {
-                tick: i as u32,
-                value: 0.5,
+                tick: i as u32 * 8,
+                value: i as f32 / cap as f32,
             });
         }
-        assert_eq!(auto.point_count, MAX_AUTO_POINTS);
+        assert_eq!(auto.points.len(), cap);
+        assert!((auto.value_at(0.0).unwrap()).abs() < 1e-6);
+        assert!(
+            (auto.value_at(f64::from(u32::MAX)).unwrap() - (cap - 1) as f32 / cap as f32).abs()
+                < 1e-6
+        );
     }
 
     #[test]

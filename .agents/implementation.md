@@ -15,7 +15,7 @@
 - **录音与 headless I/O**：录音、导出、Preferences、CLI、MCP
 - **框架升级与 gotchas**：依赖版本契约、egui 升级、跨平台构建
 - **系列实施补记与交互打磨**：2026-11-11 自 plan.md 归位的系列记录、I 系列
-- **特性 ID 注册表**：`F-001`–`F-059`（新特性先登记再实现）
+- **特性 ID 注册表**：`F-001`–`F-060`（新特性先登记再实现）
 
 ## 特性 ID 注册表
 
@@ -82,6 +82,7 @@
 | F-057 | 时间码显示（tick → 秒按 tempo 曲线积分） | MODEL / UI | `timecode.md` | ✅ |
 | F-058 | MIDI 输出（每轨端口 + 24 ppqn 时钟） | MODEL / ENGINE / UI | `midi-output.md` | ✅ |
 | F-059 | FLAC 导出（无损压缩容器 + 流式编码） | IO / UI | `flac-export.md` | M1–M3 ✅ |
+| F-060 | 容量预算（曲线锚点 / 小节 / pending offs / 节点与接线） | ENGINE / MODEL / EDIT / PATCH | `capacity-budget.md` | T1 / T2 ✅ |
 
 > 无独立 spec 的历史条目（transport / 文件管理 U2 / U10 / U14 / I 系列 / B2 / W3a–c 等）保留字母别名，不做回溯编号；新特性一律先写 spec 再领号。
 
@@ -1974,3 +1975,14 @@ plan.md 此后只保留未完成项与活跃系列；下列系列的实施记录
 - **错误**：新增 `ExportError`（`thiserror`）包住 io / hound / flacenc 配置、编码、bitstream 错误，以及未知 / 缺失扩展名与不支持的位深组合；创建失败仍是状态栏报错、不产生 job。
 - **测试**：16 / 24-bit FLAC 用 `claxon` 逐样本回读（4096 帧整块 + 384 帧余量）且校验 `fLaC` 魔数、采样率、声道、位深与 STREAMINFO `total_samples`；32f FLAC 在开文件前被拒；扩展名推断与未知 / 缺失扩展名报错；`with_container_extension` 与 stem 扩展名；WAV 多 pass 测试断言不变。
 - **门禁**：`cargo fmt --all` / `cargo clippy --workspace --all-targets -D warnings` 干净；`cargo test --workspace -- --test-threads=1` = 1543 passed / 0 failed / 11 ignored（沙箱外；并行跑时 MIDI 端口与全局分配审计两个既有测试偶发超时/计数抖动，串行稳定通过）。
+
+#### 容量预算 T1（F-060，2026-12-08 交付）
+
+- **为什么曲线锚点不能再走定长数组**：`RtControlClip` 560 B 里 528 B 是 `[RtAutoPoint; 64]`，而控制 clip 表按 128 个 clip 分配 → 16 条控制轨常驻 1.1 MiB，其中 94% 是可能永远用不满的锚点。把上限抬到 512 若仍用内联数组，常驻会变成 8.4 MiB，所以同批把 `RtAutomation::points` 换成控制侧持有的 `Vec`（与 `RtMidiClip::notes` 同一套协议：控制线程建表、RT 只读、旧表经 trash queue 回控制线程 drop）。
+- **去掉 `Copy` 的依据**：求值路径全是引用——`BlockRunner::evaluate_automation` 遍历 `&ControlClipTable`，`RtControlClip::value_at_absolute(&self)`；按值移动只发生在控制侧建表与 RT 对整表 `Box` 的 `mem::replace`（指针交换）。因此 `RtControlClip` / `RtAutomation` 去掉 `Copy` 只影响 `[RtControlClip::default(); N]` 这几处构造，改成 `std::array::from_fn(|_| RtControlClip::default())`（`sequencer.rs` / `block.rs` / `editing.rs` / `headless.rs` 各一处或几处）。
+- **引擎不再截断**：删 `MAX_AUTO_POINTS`（含 `realtime/mod.rs` re-export 与 `ui` 的两处引用），`headless::control_clip_table` 去掉 `.take(...)`。锚点上限只剩一条：`Project::validate` 的 `MAX_CURVE_POINTS`（64 → 512）。
+- **实测收益**：`RtAutomation` 528 → 32 B、`RtControlClip` 560 → 64 B、`ControlClipTable` 71 680 → 8 192 B（16 条控制轨 1.1 MiB → 128 KiB）；空曲线零分配，512 锚点的曲线才占 4 KiB。
+- **小节 256 → 1024**：`MAX_ARRANGEMENT_TICKS` 派生为 3 932 160 tick（仍在 `u32` 内），`MAX_MARKERS` 32 → 128（纯文档 `Vec` 界）。拍号变化点保持 64：`EngineCommand::SetMeterMarkers` 内联 `[MeterSeg; 65]`（12 B/条）随 1 024 槽命令队列常驻，扩容等于给整条队列 +2 MB，正解是改走 structure queue，留给后续。
+- **pending offs 16 → 64 并修掉挂音**：旧 `set_pending_off` 满表时「回落到槽 0」，等于**静默覆盖**另一个音符的 off——那个音符要等到 panic / All Notes Off 才停。现在满表保留**最早到期**的 64 个：新 off 更早则挤掉表内最晚的（返回它，调用方当天发 `Off`），更晚则直接给新音符发 `Off`，表原样保留。错误从「静默挂音」降级为「最长的那几个音被提前收尾」。`synth.rs` 的编译期断言由 `MAX_VOICES ==` 放宽为 `<=`（多出来的槽只是提前排好的 off，代价为零）。
+- **测试**：`a_full_document_curve_loads_whole`（512 锚点整条进 clip、端点保持）、`a_full_pending_off_table_never_leaves_a_hanging_note`（填满 64 槽 → 挤掉最晚者并报告音高 / 更晚的 off 不驱逐早期 off / 同音高复用同一槽不新增）、`curve_upsert_stops_at_the_save_limit` 改为与上限无关的写法（原先写死 tick 1000，512 锚点时正好撞上既有锚点）。
+- **门禁**：`cargo fmt --all` / `cargo clippy --workspace --all-targets -D warnings` 干净；`cargo test --workspace` = 1545 passed / 0 failed（沙箱外；期间两次 `LNK1104` 为链接器偶发占用，重跑即过）。

@@ -29,6 +29,7 @@
 - [ ] **C5 一曲线多目标（暂不做，2026-11-11 用户拍板：暂时用不着）**：结论是**不需要**强制 map 节点——轴本来就是每条边自己的，放开多路后每路按目标各自推导即可。真正的阻塞在别处：`auto_routes` 每轨只 1 槽、`DedupKey::Auto` 是 per-track 的 CC/bend last-value 记忆（两条分支会互相污染）、model 的 `auto_endpoint` / `auto_target` / `remove_auto_cable` 都是单值语义。
 - [x] **空闲重绘（2026-11-11 交付）**：`ui()` 末尾不再无条件 `request_repaint_after(50 ms)`；`repaint_tick(animating, interacting, auto_close)` 只在播放 / 录音 / 指针按下时 50 ms 重绘，smoke auto-close 模式下 250 ms 唤醒，其余完全事件驱动。纯 UI 性能项，不碰引擎。
 - [x] **录音 PDC 自动对齐（2026-11-11 交付）**：自动值 = 输入缓冲 + 输出缓冲 + 目标音频轨内置效果器链 PDC，录音开始时冻结并随 take 落盘前移；手动 `Latency offset` 保留为微调。插件效果器延迟暂不计入（引擎图内 PDC 未回传控制线程）。
+- [x] **容量预算（F-060，2026-12-08 立项并交付）**：曲线锚点 64 → 512（顺带把控制 clip 表从 70 KiB 压到 8 KiB）、小节 256 → 1024、pending offs 16 → 64 且修掉满表挂音、节点 64 → 128、接线 256 → 512、MIDI 扇出 4 → 8——见 `spec/capacity-budget.md` 与 `implementation.md` F-060。
 - **S5 之后的硬阻塞**（Y 系列收官时记下的三条）：
   - **命令词汇表**（**F-039，2026-11-11 已立项**，见下方小节）——`midi.*` 全都作用于既有 clip，改音色参数也还没有稳定字符串名。MCP 能「改音符」但改不了「用什么音色」、也开不了新 clip。这一期 = `NodeParam` 稳定名 + `clip.add` + `graph.set_param`，spec 已写：`spec/command-vocabulary.md`（D1–D8）。
   - [x] **用户表导入**（**F-043，2026-11-11 立项，2026-12-06 M1–M3 交付**，见 `spec/wavetable-import.md`）：单周期 WAV → 成功加载时作为 bank 第 5 帧；不做 `.wt` / 命名库 / 缓存淘汰。字段落在 `VoiceSpec::Wavetable`（`WavetableParams` 保持 Copy），`Arc<WavetableBank>` 经 `with_bank` 注入、UI 用 `replace_node` 原位换节点，无新 `GraphUpdate`；`PROJECT_VERSION` 不 bump。风险在文件与 UI，不在 DSP。
@@ -380,6 +381,17 @@ Spec：`spec/flac-export.md`（D1–D12 + 验收）。
 - **不做**：MP3 / AIFF / ALAC / Opus、32-bit float FLAC、标签与封面、后台编码线程、多声道；`--wav` / `render_wav` 名称不改。
 - **门禁**：FLAC 用 `claxon`（dev-only）逐样本回读；WAV 零回归；fmt + clippy `-D warnings` + 全量 test（沙箱外）。
 - **状态**：已交付（2026-12-07），M1 / M2 / M3 三个 commit；实施要点见 `implementation.md` F-059。
+
+## 容量预算（F-060，2026-12-08 立项）
+
+用户诉求：sends/aux 暂缓，先把会撞墙的容量硬限制查一遍并扩掉（小节数、音符数、curve 锚点数、节点数、接线数）。
+
+Spec：`spec/capacity-budget.md`（D1–D11 + 实测表）。
+
+- **T1（已交付）**：曲线锚点 64 → 512，同时把 `RtAutomation::points` 从定长 `[_; 64]` 改成控制侧 `Vec`——定长 512 内联会让 16 条控制轨常驻 8.4 MiB，改堆后反而降到 128 KiB（`RtControlClip` 560 → 64 B）。小节 256 → 1024、`MAX_MARKERS` 32 → 128。pending offs 16 → 64，并修掉「满表覆盖槽 0」的静默挂音：改成保留最早到期的 64 个 off，被挤掉的音符当天收尾。
+- **T2（同批第二笔）**：节点 64 → 128、接线 256 → 512、MIDI 扇出 4 → 8；`ExecPlan` 随节点翻倍到 ~47 KiB，结构队列 256 → 128 槽，队列内存与扩容前持平（~6 MiB）。PDC 环仍按 16 384 帧/节点（满 128 节点 16 MiB），懒分配留作后续。
+- **不做**：拍号变化点扩容（`SetMeterMarkers` 内联 `[MeterSeg; 65]` 随命令队列常驻，正解是改走 structure queue）、MIDI 轨 16 → 32 / 音频轨 8 → 16（牵动 `u16` bake 掩码与 UI 布局，另立 T3）、每 clip 音符上限（引擎侧早已无硬上限）。
+- **门禁**：每个 T 一批 commit；`size_of` 探针改成的预算断言挡住「把曲线改回定长」「往 `ExecPlan` 再塞一张 `[_; 128]` 表」这类膨胀。
 
 ## 历史系列索引
 

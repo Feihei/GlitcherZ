@@ -105,13 +105,19 @@ pub const MAX_CLIPS_PER_TRACK: usize = 128;
 /// chunks dense tracks well below it (see `smf::IMPORT_CLIP_NOTES`).
 pub const MAX_CLIP_NOTES: usize = 65_536;
 
-/// Anchor points per control clip capacity limit (the engine-side
-/// `MAX_AUTO_POINTS` uses the same value).
-pub const MAX_CURVE_POINTS: usize = 64;
+/// Anchor points per control clip capacity limit.
+///
+/// F-060 T1: 64 → 512. The engine side no longer carries a fixed-capacity
+/// anchor array (F-060 D1: `RtAutomation::points` is a control-side-owned
+/// `Vec`), so this is a **document sanity bound only** — the single gate on
+/// how many anchors a curve may hold. Freehand drawing used to hit 64 within
+/// a few seconds and force a delete-and-redraw.
+pub const MAX_CURVE_POINTS: usize = 512;
 
 /// Arrangement length safety bound in bars (D16; guards pathological
-/// documents).
-pub const MAX_ARRANGEMENT_BARS: u32 = 256;
+/// documents). F-060 D4: 256 → 1024 (a bit over 30 minutes at 120 BPM 4/4);
+/// [`MAX_ARRANGEMENT_TICKS`] stays inside `u32`.
+pub const MAX_ARRANGEMENT_BARS: u32 = 1024;
 
 /// Number of MIDI tracks in the default (new) project. A fresh project ships
 /// one playable MIDI track; further tracks start empty and are built by the
@@ -8417,8 +8423,10 @@ impl SongLoop {
     }
 }
 
-/// Maximum number of timeline markers (U1).
-pub const MAX_MARKERS: usize = 32;
+/// Maximum number of timeline markers (U1). F-060 D6: 32 → 128 — markers are
+/// a plain document `Vec` (they never ride the command queue), so the bound
+/// only has to keep a corrupted file from allocating without limit.
+pub const MAX_MARKERS: usize = 128;
 
 /// Maximum number of meter changes (Met M3). Matches the engine's fixed
 /// segment table (`MAX_METER_SEGS`), so the UI can always push a valid map.

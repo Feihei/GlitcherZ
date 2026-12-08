@@ -15,13 +15,15 @@ use crate::realtime::svf::SvfProcessor;
 
 /// Maximum simultaneous voices of a built-in synthesizer.
 ///
-/// Matches the sequencer's `MAX_PENDING_OFFS_PER_TRACK` (16): the arrangement
-/// can never keep more than 16 long notes alive on one track, and the virtual
-/// keyboard shares the ceiling (spec `instrument.md` D8).
+/// The sequencer's `MAX_PENDING_OFFS_PER_TRACK` must cover at least this many
+/// long notes on one track, and the virtual keyboard shares the ceiling (spec
+/// `instrument.md` D8).
 pub const MAX_VOICES: usize = 16;
 
-// D8: the pool and the arrangement's pending-off ceiling must not drift apart.
-const _: () = assert!(MAX_VOICES == crate::realtime::sequencer::MAX_PENDING_OFFS_PER_TRACK);
+// D8, revised by F-060 D5: the pending-off table must never be *smaller* than
+// the voice pool (otherwise a sounding note loses its off); extra slots are
+// harmless — they only schedule offs a stolen voice no longer needs.
+const _: () = assert!(crate::realtime::sequencer::MAX_PENDING_OFFS_PER_TRACK >= MAX_VOICES);
 
 /// Upper bound of the mono scratch buffer. The graph's fixed block is 128
 /// frames; the slack only protects a larger host block from being truncated.

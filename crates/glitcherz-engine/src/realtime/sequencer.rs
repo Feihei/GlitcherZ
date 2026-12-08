@@ -360,7 +360,14 @@ pub fn empty_midi_clip_table() -> MidiClipTable {
 /// are sent through a callback, never collected or heap-allocated).
 /// Max simultaneously-gated note-offs tracked per MIDI track (a chord): each
 /// sounding note keeps its own slot so no pending off overwrites another.
-pub const MAX_PENDING_OFFS_PER_TRACK: usize = 16;
+///
+/// F-060 T1: 16 → 64 (1 KiB per track at 16 B a slot). The old table had no
+/// overflow policy beyond "fall back to slot 0", which silently *replaced*
+/// another note's off — that note then hung until the next panic / All Notes
+/// Off. 64 covers any keyboard span a person can hold down; beyond that
+/// [`set_pending_off`] now keeps the earliest-due offs and releases the
+/// displaced note immediately instead of leaving it hanging.
+pub const MAX_PENDING_OFFS_PER_TRACK: usize = 64;
 
 pub struct Sequencer {
     sample_rate: f32,
@@ -475,7 +482,7 @@ impl Sequencer {
             // `collect::<Box<[T]>>` fills the heap buffer element by element —
             // no full-size stack temporary (see the field docs).
             control_clips: (0..MAX_AUTO_TRACKS)
-                .map(|_| [RtControlClip::default(); MAX_TRACK_CLIPS])
+                .map(|_| std::array::from_fn(|_| RtControlClip::default()))
                 .collect(),
             arrangement_end_ticks: 0,
             arrangement_floor_ticks: 0,
@@ -1180,7 +1187,7 @@ impl Sequencer {
                     } else {
                         (start + head_tail).min(content_end)
                     };
-                    set_pending_off(
+                    if let Some((cut_note, cut_channel)) = set_pending_off(
                         pending,
                         off_tick,
                         t0,
@@ -1188,7 +1195,11 @@ impl Sequencer {
                         samples_per_tick,
                         note.note,
                         note.channel,
-                    );
+                    ) {
+                        // F-060 D5: the table was full — this note lost its
+                        // slot, so release it now rather than let it hang.
+                        sink.note(track, cut_channel, NoteEvent::Off { note: cut_note });
+                    }
                 }
                 // Every instance at or after the window start. A looping clip
                 // keeps the tail's natural length past the window end, exactly
@@ -1238,7 +1249,7 @@ impl Sequencer {
                         } else {
                             (on_tick + length).min(content_end)
                         };
-                        set_pending_off(
+                        if let Some((cut_note, cut_channel)) = set_pending_off(
                             pending,
                             off_tick,
                             t0,
@@ -1246,7 +1257,10 @@ impl Sequencer {
                             samples_per_tick,
                             note.note,
                             note.channel,
-                        );
+                        ) {
+                            // F-060 D5: see the head-tail branch above.
+                            sink.note(track, cut_channel, NoteEvent::Off { note: cut_note });
+                        }
                     }
                     if !looping {
                         break; // one pass over the content
@@ -1264,6 +1278,15 @@ impl Sequencer {
 /// song-loop wrap, so an off whose tick lands beyond the loop end still fires
 /// at `on + length` — no wrap mapping needed (U1).
 ///
+/// Returns the pitch whose off could **not** be tracked and must be released
+/// immediately by the caller (F-060 D5). Slots are kept for the
+/// earliest-due offs: when all [`MAX_PENDING_OFFS_PER_TRACK`] slots are busy,
+/// a new off that is due *earlier* than the latest tracked one displaces it
+/// (that note gets cut short now, instead of the new note hanging), and a new
+/// off that is due later than everything tracked is dropped the same way.
+/// Either way the error is "a long note ends a little early", never a hanging
+/// voice.
+///
 /// A free function (not a `Sequencer` method) so the caller can hold the clip
 /// table and the pending-off table as disjoint borrows. RT-safe.
 #[allow(clippy::too_many_arguments)]
@@ -1275,30 +1298,53 @@ fn set_pending_off(
     samples_per_tick: f64,
     note: u8,
     channel: u8,
-) {
+) -> Option<(u8, u8)> {
     let offset_samples = ((off_tick - t0) * samples_per_tick).max(1.0);
     let at = block_start + offset_samples as u64;
-    // Reuse the slot already holding this pitch, else take the first free one;
-    // if every slot is busy, fall back to slot 0.
+    // Reuse the slot already holding this pitch, else take the first free one.
     let mut target = None;
+    let mut latest: Option<(usize, u64)> = None;
     for (i, slot) in slots.iter().enumerate() {
         match slot {
-            Some((_, held, _)) if *held == note => {
-                target = Some(i);
-                break;
+            Some((time, held, _)) => {
+                if *held == note {
+                    target = Some(i);
+                    break;
+                }
+                if latest.is_none_or(|(_, worst)| *time > worst) {
+                    latest = Some((i, *time));
+                }
             }
             None if target.is_none() => target = Some(i),
             _ => {}
         }
     }
-    slots[target.unwrap_or(0)] = Some((at, note, channel));
+    match target {
+        Some(i) => {
+            slots[i] = Some((at, note, channel));
+            None
+        }
+        None => {
+            // Every slot is busy: keep the earliest-due offs.
+            let (worst_index, worst_time) = latest.unwrap_or((0, 0));
+            if at < worst_time {
+                let (_, displaced_note, displaced_channel) =
+                    slots[worst_index].unwrap_or((0, note, channel));
+                slots[worst_index] = Some((at, note, channel));
+                Some((displaced_note, displaced_channel))
+            } else {
+                Some((note, channel))
+            }
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        MAX_BPM, MAX_TRACK_CLIPS, RtCtrl, RtCtrlKind, RtMidiClip, RtNote, Sequencer, SequencerSink,
-        TICKS_PER_BAR, TICKS_PER_QUARTER, TICKS_PER_STEP, empty_midi_clip_table,
+        MAX_BPM, MAX_PENDING_OFFS_PER_TRACK, MAX_TRACK_CLIPS, RtCtrl, RtCtrlKind, RtMidiClip,
+        RtNote, Sequencer, SequencerSink, TICKS_PER_BAR, TICKS_PER_QUARTER, TICKS_PER_STEP,
+        empty_midi_clip_table, set_pending_off,
     };
     use crate::realtime::MAX_MIDI_TRACKS;
     use crate::realtime::automation::{MAX_AUTO_TRACKS, RtAutoPoint, RtControlClip};
@@ -1702,6 +1748,68 @@ mod tests {
         );
     }
 
+    /// F-060 D5: the pending-off table keeps the earliest-due offs. A full
+    /// table used to be written at slot 0, silently replacing another note's
+    /// off (that note then hung for good).
+    #[test]
+    fn a_full_pending_off_table_never_leaves_a_hanging_note() {
+        let mut slots: [Option<(u64, u8, u8)>; MAX_PENDING_OFFS_PER_TRACK] =
+            [None; MAX_PENDING_OFFS_PER_TRACK];
+        // Fill every slot: times 100..=163, pitches 0..64.
+        for i in 0..MAX_PENDING_OFFS_PER_TRACK {
+            let note = i as u8;
+            let cut = set_pending_off(&mut slots, f64::from(100 + i as u32), 0.0, 0, 1.0, note, 0);
+            assert!(cut.is_none(), "slot {i} must be free");
+        }
+        assert!(slots.iter().all(|slot| slot.is_some()));
+
+        // Due earlier than everything tracked: the latest off is displaced and
+        // reported so the caller can release that note now.
+        let displaced = set_pending_off(&mut slots, 50.0, 0.0, 0, 1.0, 99, 2);
+        assert_eq!(
+            displaced,
+            Some((63, 0)),
+            "the latest-due note (pitch 63 at t=163) must be the one cut"
+        );
+        let times: Vec<u64> = slots.iter().flatten().map(|(at, _, _)| *at).collect();
+        assert_eq!(times.len(), MAX_PENDING_OFFS_PER_TRACK);
+        assert!(times.contains(&50), "the earlier off must be tracked");
+        assert!(!times.contains(&163), "the displaced off must be gone");
+        assert!(
+            slots
+                .iter()
+                .flatten()
+                .any(|(_, note, ch)| *note == 99 && *ch == 2),
+            "the new off must carry its channel"
+        );
+
+        // Due later than everything tracked: the new note is released at once,
+        // and the table keeps its 64 earliest offs.
+        let dropped = set_pending_off(&mut slots, 9_999.0, 0.0, 0, 1.0, 98, 1);
+        assert_eq!(dropped, Some((98, 1)));
+        let times: Vec<u64> = slots.iter().flatten().map(|(at, _, _)| *at).collect();
+        assert!(
+            !times.contains(&9_999),
+            "a late off must not evict an early one"
+        );
+
+        // Same pitch reuses its slot (retrigger), never a second slot.
+        let cut = set_pending_off(&mut slots, 42.0, 0.0, 0, 1.0, 99, 2);
+        assert!(cut.is_none());
+        let reused: Vec<u64> = slots
+            .iter()
+            .flatten()
+            .filter(|(_, note, _)| *note == 99)
+            .map(|(at, _, _)| *at)
+            .collect();
+        assert_eq!(reused, vec![42], "one slot per sounding pitch");
+        assert_eq!(
+            slots.iter().flatten().count(),
+            MAX_PENDING_OFFS_PER_TRACK,
+            "no slot was added or lost"
+        );
+    }
+
     #[test]
     fn stop_drains_pending_offs_by_pitch() {
         let mut seq = Sequencer::new(SR);
@@ -1891,7 +1999,7 @@ mod tests {
             "end = latest clip end ceiled to a bar"
         );
         // Control clips count too.
-        let mut clips = [RtControlClip::default(); MAX_TRACK_CLIPS];
+        let mut clips = std::array::from_fn(|_| RtControlClip::default());
         clips[0] = RtControlClip {
             start_ticks: 5 * TICKS_PER_BAR,
             span_ticks: TICKS_PER_BAR,
@@ -1902,7 +2010,10 @@ mod tests {
         // Removing all content makes the arrangement unbounded again.
         let _ = seq.set_track_clips(0, Box::new(empty_midi_clip_table()));
         let _ = seq.set_track_clips(1, Box::new(empty_midi_clip_table()));
-        seq.set_control_clips(0, Box::new([RtControlClip::default(); MAX_TRACK_CLIPS]));
+        seq.set_control_clips(
+            0,
+            Box::new(std::array::from_fn(|_| RtControlClip::default())),
+        );
         assert_eq!(seq.arrangement_end_ticks(), 0);
     }
 
@@ -2192,7 +2303,7 @@ mod tests {
     fn control_table_accepts_max_clips() {
         let mut seq = Sequencer::new(SR);
         assert_eq!(MAX_TRACK_CLIPS, 128, "model and engine must agree");
-        let mut clips = [RtControlClip::default(); MAX_TRACK_CLIPS];
+        let mut clips = std::array::from_fn(|_| RtControlClip::default());
         for (i, slot) in clips.iter_mut().enumerate() {
             *slot = RtControlClip {
                 start_ticks: i as u32 * TICKS_PER_BAR,
@@ -2202,7 +2313,8 @@ mod tests {
             };
         }
         seq.set_control_clips(0, Box::new(clips));
-        let table = seq.control_clips()[0];
+        let tables = seq.control_clips();
+        let table = &tables[0];
         assert_eq!(table[0].start_ticks, 0);
         assert_eq!(
             table[MAX_TRACK_CLIPS - 1].start_ticks,
@@ -2218,7 +2330,7 @@ mod tests {
     #[test]
     fn control_clips_are_independent_entities() {
         let mut seq = Sequencer::new(SR);
-        let mut clips = [RtControlClip::default(); MAX_TRACK_CLIPS];
+        let mut clips = std::array::from_fn(|_| RtControlClip::default());
         clips[5] = RtControlClip {
             start_ticks: 0,
             span_ticks: TICKS_PER_BAR,
@@ -2234,10 +2346,14 @@ mod tests {
             ..RtControlClip::default()
         };
         seq.set_control_clips(5, Box::new(clips));
-        seq.set_control_clips(MAX_AUTO_TRACKS, Box::new(clips)); // out-of-range index ignored
+        // out-of-range index ignored (a default table stands in for it)
+        seq.set_control_clips(
+            MAX_AUTO_TRACKS,
+            Box::new(std::array::from_fn(|_| RtControlClip::default())),
+        );
         let tables = seq.control_clips();
         assert_eq!(tables[5][5].length_ticks, 96);
-        assert_eq!(tables[5][5].curve.point_count, 1);
+        assert_eq!(tables[5][5].curve.points.len(), 1);
         assert!(
             tables
                 .iter()

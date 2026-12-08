@@ -858,7 +858,7 @@ pub(crate) fn control_clip_table(
     project: &Project,
     index: usize,
 ) -> [RtControlClip; MAX_TRACK_CLIPS] {
-    let mut clips = [RtControlClip::default(); MAX_TRACK_CLIPS];
+    let mut clips = std::array::from_fn(|_| RtControlClip::default());
     let Some(track) = project.control_tracks.get(index) else {
         return clips;
     };
@@ -870,7 +870,9 @@ pub(crate) fn control_clip_table(
             interp: rt_curve_interp(data.interp),
             ..RtAutomation::default()
         };
-        for point in data.points.iter().take(MAX_AUTO_POINTS) {
+        // F-060 D1: the document validator is the anchor cap; nothing is
+        // dropped on the way into the engine any more.
+        for point in &data.points {
             curve.push(RtAutoPoint {
                 tick: point.tick,
                 value: point.value,

@@ -3165,11 +3165,14 @@ mod tests {
                 value: 0.5,
             });
         }
-        assert!(!curve_can_upsert(Some(&curve), None, 1000));
+        // One tick past the last anchor of a full curve (the cap itself is
+        // `MAX_CURVE_POINTS`, so this tick is not an existing anchor).
+        let free = MAX_CURVE_POINTS as u32 * 10 + 10;
+        assert!(!curve_can_upsert(Some(&curve), None, free));
         assert!(curve_can_upsert(Some(&curve), None, 0));
-        assert!(curve_can_upsert(Some(&curve), Some(0), 1000));
-        assert!(!curve_can_upsert(Some(&curve), Some(1000), 1000));
-        assert!(curve_can_upsert(None, None, 1000));
+        assert!(curve_can_upsert(Some(&curve), Some(0), free));
+        assert!(!curve_can_upsert(Some(&curve), Some(free), free));
+        assert!(curve_can_upsert(None, None, free));
     }
 
     /// F-041 M10: a window stretch never copies or mutates the shared content, so

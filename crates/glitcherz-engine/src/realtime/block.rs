@@ -719,8 +719,8 @@ mod tests {
     use crate::realtime::map::MapSpec;
     use crate::realtime::processor::Processor;
     use crate::realtime::sequencer::{
-        MAX_TRACK_CLIPS, RtMidiClip, RtNote, Sequencer, TICKS_PER_BAR, TICKS_PER_QUARTER,
-        TICKS_PER_STEP, empty_midi_clip_table,
+        RtMidiClip, RtNote, Sequencer, TICKS_PER_BAR, TICKS_PER_QUARTER, TICKS_PER_STEP,
+        empty_midi_clip_table,
     };
     use crate::testing::count_positive_crossings;
 
@@ -1203,7 +1203,7 @@ mod tests {
             tick: TICKS_PER_QUARTER,
             value: 0.0,
         });
-        let mut clips = [RtControlClip::default(); MAX_TRACK_CLIPS];
+        let mut clips = std::array::from_fn(|_| RtControlClip::default());
         clips[0] = RtControlClip {
             start_ticks: 0,
             span_ticks: TICKS_PER_BAR,
@@ -1335,7 +1335,7 @@ mod tests {
             tick: TICKS_PER_BAR,
             value: 1.0,
         });
-        let mut clips = [RtControlClip::default(); MAX_TRACK_CLIPS];
+        let mut clips = std::array::from_fn(|_| RtControlClip::default());
         clips[0] = RtControlClip {
             start_ticks: 0,
             span_ticks: TICKS_PER_BAR,
@@ -1457,7 +1457,7 @@ mod tests {
     #[test]
     fn tempo_curve_overrides_the_transport_clock() {
         let (mut runner, mut tx, mut structure_tx, feedback, mut compiler) = make_runner(128, 2);
-        let mut clips = [RtControlClip::default(); MAX_TRACK_CLIPS];
+        let mut clips = std::array::from_fn(|_| RtControlClip::default());
         clips[0] = tempo_clip(0, TICKS_PER_BAR, 240.0);
         structure_tx
             .push(GraphUpdate::SetControlClips {
@@ -1503,7 +1503,7 @@ mod tests {
     fn tempo_curve_gap_falls_back_to_base() {
         let (mut runner, mut tx, mut structure_tx, feedback, mut compiler) = make_runner(128, 2);
         // Bar 1 at 240 BPM, silence (no clip) during bar 2, bar 3 at 240 again.
-        let mut clips = [RtControlClip::default(); MAX_TRACK_CLIPS];
+        let mut clips = std::array::from_fn(|_| RtControlClip::default());
         clips[0] = tempo_clip(0, TICKS_PER_BAR, 240.0);
         clips[1] = tempo_clip(2 * TICKS_PER_BAR, TICKS_PER_BAR, 240.0);
         structure_tx
@@ -1541,7 +1541,7 @@ mod tests {
     #[test]
     fn no_tempo_route_keeps_the_base_bpm() {
         let (mut runner, mut tx, mut structure_tx, feedback, mut compiler) = make_runner(128, 2);
-        let mut clips = [RtControlClip::default(); MAX_TRACK_CLIPS];
+        let mut clips = std::array::from_fn(|_| RtControlClip::default());
         clips[0] = tempo_clip(0, TICKS_PER_BAR, 240.0);
         structure_tx
             .push(GraphUpdate::SetControlClips {

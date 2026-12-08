@@ -1124,7 +1124,7 @@ impl GlitcherZApp {
         // Engine side: clear that index to an empty clip table.
         let _ = self
             .engine
-            .set_control_clips(index, [RtControlClip::default(); MAX_TRACK_CLIPS]);
+            .set_control_clips(index, std::array::from_fn(|_| RtControlClip::default()));
         self.selected_auto = index.min(self.project().control_tracks.len().saturating_sub(1));
     }
 }
