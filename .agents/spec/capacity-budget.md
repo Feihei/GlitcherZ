@@ -44,6 +44,8 @@ T1 落地后复测（同一探针）：
 | `pending_offs` | 4 KiB | 16 KiB（64 槽 × 16 B × 16 轨） |
 | `ExecPlan` / `GraphUpdate` / 结构队列 | 24 320 / 24 672 / 6.0 MiB | T2 后 48 064 / 7 176 / **1.75 MiB** |
 | `RtGraph` / `BlockRunner` | ~60 / ~50 KiB | **10.3 / 18.4 KiB**（plan 与 slots 上堆） |
+| `ExecPlan`（T3 后，32 MIDI 轨） | 48 064 | **48 432**（路由表 +368 B） |
+| `GraphLevels` / `Sequencer` | 76 / — | **140 B** / 50 040 B（都在 Box 里或按块读） |
 
 ## 3. 决策
 
@@ -70,9 +72,21 @@ T1 落地后复测（同一探针）：
 | D12 | **PDC 环维持 16 384 帧/节点**（128 KiB），满 128 节点 = 16 MiB，本期接受。按需分配需要在 plan 由「无补偿」转「有补偿」时重装上游节点（补偿可以在不重装节点的前提下被新 plan 激活），超出本期；好在 `push_history` / `sum_into_delayed` 早已按 `history.len() / 2` 取容量，后续瘦身不用碰热路径。 |
 | D13 | **预算回归测试**：`STRUCTURE_QUEUE_CAPACITY × size_of::<GraphUpdate>()` ≤ 4 MiB、`size_of::<ExecPlan>()` ≤ 64 KiB、`size_of::<RtGraph>()` ≤ 16 KiB、`size_of::<ControlClipTable>()` ≤ 16 KiB、`size_of::<RtControlClip>()` ≤ 64 B。挡住「把曲线改回定长」「往 `ExecPlan` 再塞一张 `[_; 128]` 表」「把 plan 塞回队列」这类无意识膨胀。 |
 
+### T3（轨道数：位宽是唯一真正的工作量）
+
+| ID | 决策 |
+| :--- | :--- |
+| D14 | **MIDI 轨 16 → 32、音频轨 8 → 16**（model 与 engine 常量必须同值）。`DEFAULT_MIDI_TRACKS` 不动——新工程仍是 1 条可弹的轨，加轨由用户决定。 |
+| D15 | **bake 掩码 u16 → u32**：R7/R8 的烤音位图按轨编号置位，16 位装不下第 17–32 轨（`1 << 16` 在 `u16` 上是溢出，debug 直接 panic）。链路一路穿过 `EngineCommand::SetMidiBake/SetCtrlBake`、`RtGraph::{bake_midi, bake_ctrl, baked_notes, baked_controls}`、`AudioEngine::set_*_bake`、UI 的 `recording.rs` 掩码构造。 |
+| D16 | **顺手修掉一个潜伏的连坐**：`block.rs` 的两处烤音回放循环写的是 `0..MAX_AUTO_TRACKS.min(16)`——`baked_notes` 的位图是按 **MIDI 轨**置位的，却拿控制轨数当上界；过去两者都是 16 所以看不出来，扩到 32 后第 17–32 轨会静默丢烤音。改成各自正确的界（MIDI 用 `MAX_MIDI_TRACKS`、control 用 `MAX_AUTO_TRACKS`）。 |
+| D17 | **控制轨维持 16**（`MAX_AUTO_TRACKS`）：它与 MIDI 轨不是 1:1 关系，且不在本次范围内；需要时单独扩（同一条掩码链路已变 u32，再扩只需改常量）。 |
+| D18 | **节点预算够用，`MAX_NODES` 不动**：`allocate_track_chain` 每条 MIDI 轨只分配 2 个节点（instrument + delay，channel strip 复用 delay 作计量点）。32×2 + 16 音频轨 + mixer + master ≈ 82，离 128 还有余量给效果器与插件。 |
+| D19 | **mixer 通道是新的瓶颈（记录，不扩）**：`MAX_MIXER_CHANNELS = 32`，48 条源轨无法全部进同一个 mixer。通道数历来由用户手动增长（`MIN_MIXER_CHANNELS = 1`），本期不改；需要更多时是 mixer 的容量问题，不是轨道的。 |
+| D20 | **项目文件格式不变**：两侧上限只是校验界，不落字段，`PROJECT_VERSION` 不动。旧工程（≤16 轨）照常打开；新工程在新版本打开后可超过 16 轨，回到旧版本会被 `validate` 拒绝——这与既有的「上限即版本边界」口径一致。 |
+
 ### 不做（本期）
 
-- **MIDI 轨 16 → 32 / 音频轨 8 → 16**：牵动 `u16` bake 掩码（`RtGraph::bake_midi` 的 track bitmask）、`GraphLevels.tracks`、mixer 通道映射与 UI 行布局，是独立一批（记为 T3，未立项）。
+- ~~**MIDI 轨 16 → 32 / 音频轨 8 → 16**~~：已作为 T3 交付（见下）。
 - **每 clip 音符上限**：`MAX_CLIP_NOTES` 65 536 只是文档健全性界，引擎侧早就没有硬上限（note `Vec` 由控制侧持有），不改。
 - **clip/track 数**：128 clip/轨在表改走堆之后已是「一首歌够用」的量级，不动。
 
@@ -93,6 +107,13 @@ T1 落地后复测（同一探针）：
 3. `engine.rs` / `ui`：取走 plan 垃圾消费端，`reclaim_plans()` 与既有 reclaim 同帧排空。
 4. `graph.rs` 测试模块：预算断言（D13）+ 旧 plan 回收断言。
 
+### T3
+
+1. `model` / `engine/realtime/mod.rs`：`MAX_MIDI_TRACKS` 16 → 32、`MAX_AUDIO_TRACKS` 8 → 16。
+2. 烤音掩码整链 `u16` → `u32`：`EngineCommand::{SetMidiBake, SetCtrlBake}`、`RtGraph` 的四个 bake 数组与两个 setter、`AudioEngine::set_{midi,ctrl}_bake`、`ui/recording.rs` 的掩码构造。
+3. `block.rs`：两处烤音回放循环的上界各归其位（D16）。
+4. 测试：第 32 轨（index 31）的烤音能落进 capture；32 MIDI + 16 音频的 `validate` 边界；`ExecPlan` 预算仍达标。
+
 ## 5. 测试
 
 - 曲线：512 锚点的曲线能完整进 `RtControlClip` 且在两端保持端点值；`Smooth` 插值在 512 点下与模型 `sample_curve` 的镜像点一致（沿用既有镜像测试的采样点）；500 点曲线经 `headless` 装配后点数不减。
@@ -100,6 +121,7 @@ T1 落地后复测（同一探针）：
 - 小节：`MAX_ARRANGEMENT_BARS` 边界（1023 小节合法、1025 越界报错）。
 - 预算：`GraphUpdate` × 队列槽数 ≤ 4 MiB、`ExecPlan` ≤ 64 KiB、`RtGraph` ≤ 16 KiB、`ControlClipTable` ≤ 16 KiB、`RtControlClip` ≤ 64 B。
 - 拓扑交换：旧 plan 经 `plan_trash_channel` 回到控制线程（断言拿到了被替换的那一份、且只回一份）。
+- T3：`midi_track_validation_rejects_overflow`（32 轨通过、33 拒绝）、`the_last_midi_track_is_scheduled`（第 32 轨的音符真的被调度，挡住「某处还写着 16」）、`bake_tables_upsert_clear_and_share_a_source` 增加 `1 << 31` 掩码断言、编译期断言 `MAX_MIDI_TRACKS/AUTO_TRACKS <= u32::BITS`（掩码位宽不够就编不过）。
 - 回归：`cargo test --workspace` 全绿；节点/接线上限的既有校验测试改为引用常量（不写死 64/256）。
 
 ## 6. 风险

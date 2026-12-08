@@ -346,8 +346,11 @@ impl BlockRunner {
                 continue;
             };
             if let RtEvent::Note(note) = event {
-                for track in 0..MAX_AUTO_TRACKS.min(16) {
-                    if tracks & (1 << track) != 0 {
+                // F-060 T3/D16: this mask is keyed by **MIDI** track, not by
+                // control track. It used to read `MAX_AUTO_TRACKS.min(16)`,
+                // which was harmless only while both limits were 16.
+                for track in 0..crate::realtime::MAX_MIDI_TRACKS {
+                    if tracks & (1u32 << track) != 0 {
                         self.capture.note(bake_ticks, note, Some(track));
                     }
                 }
@@ -357,8 +360,8 @@ impl BlockRunner {
             let Some((value, tracks)) = self.graph.baked_control(index) else {
                 continue;
             };
-            for track in 0..MAX_AUTO_TRACKS.min(16) {
-                if tracks & (1 << track) != 0 {
+            for track in 0..MAX_AUTO_TRACKS {
+                if tracks & (1u32 << track) != 0 {
                     self.capture.control(bake_ticks, value, track);
                 }
             }

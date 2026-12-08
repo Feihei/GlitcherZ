@@ -1810,6 +1810,28 @@ mod tests {
         );
     }
 
+    /// F-060 T3: the scheduler walks every MIDI track up to the cap — the last
+    /// one included. A hard-coded 16-track bound would drop track 32 silently
+    /// (which is exactly how the bake scan had gone wrong).
+    #[test]
+    fn the_last_midi_track_is_scheduled() {
+        let mut seq = Sequencer::new(SR);
+        seq.set_bpm(120.0);
+        seq.set_track_count(MAX_MIDI_TRACKS);
+        let last = MAX_MIDI_TRACKS - 1;
+        place(
+            &mut seq,
+            last,
+            0,
+            TICKS_PER_BAR,
+            TICKS_PER_BAR,
+            &[clip_note(0, TICKS_PER_STEP, 60)],
+        );
+        seq.play();
+        let events = run(&mut seq, 2);
+        assert_eq!(ons(&events), vec![(last, 60)]);
+    }
+
     #[test]
     fn stop_drains_pending_offs_by_pitch() {
         let mut seq = Sequencer::new(SR);

@@ -66,15 +66,23 @@ pub use ops::{
 };
 
 /// MIDI track capacity limit (D12; the engine side uses the same value).
-pub const MAX_MIDI_TRACKS: usize = 16;
+///
+/// F-060 T3: 16 -> 32. Everything that addresses a track by index already
+/// uses `usize`; the only fixed-width dependency was the R7/R8 bake bitmask,
+/// which went from `u16` to `u32` in the same batch.
+pub const MAX_MIDI_TRACKS: usize = 32;
 
 /// Automation track capacity limit (D12; the engine-side `MAX_AUTO_TRACKS`
 /// uses the same value).
 pub const MAX_AUTO_TRACKS: usize = 16;
 
-/// Audio track capacity (U6). Capped well below the mixer channel budget
-/// so MIDI + audio tracks can coexist on the default single mixer.
-pub const MAX_AUDIO_TRACKS: usize = 8;
+/// Audio track capacity (U6). F-060 T3: 8 -> 16.
+///
+/// A new audio track starts **unwired** (`default_graph_doc` leaves it out of
+/// the mixer, which only has one channel), so this cap is not tied to
+/// `MAX_MIXER_CHANNELS`: the user decides which of the 48 possible sources
+/// land on the (max 32) mixer channels.
+pub const MAX_AUDIO_TRACKS: usize = 16;
 
 /// Node graph capacity limit (D1; same value on the engine side).
 ///
@@ -8527,11 +8535,11 @@ mod tests {
         DEFAULT_CONTROL_TRACKS, DEFAULT_KEYBOARD_OCTAVE, DEFAULT_MIDI_TRACKS, DelayParams,
         EffectParams, GraphDoc, LFO_DEFAULT_DIVISION, LFO_DIVISION_COUNT, LFO_DIVISION_LABELS,
         LfoParams, LfoWaveform, MASTER_NODE_ID, MAX_ARRANGEMENT_BARS, MAX_ARRANGEMENT_TICKS,
-        MAX_AUDIO_TRACKS, MAX_BEND_RANGE, MAX_CLIP_NOTES, MAX_CLIPS_PER_TRACK, MAX_NODES,
-        MAX_TEMPO_BPM, MIN_BEND_RANGE, MIN_TEMPO_BPM, MapMode, MapSpec, MidiClip, MidiData,
-        MidiEnvelopeParams, MidiSource, MidiTrack, MixerChannel, NodeDoc, NodeParam, PortRef,
-        PortamentoParams, Project, SamplePlayMode, SampleRegion, SynthParams, SynthWaveform,
-        TICKS_PER_BAR, TICKS_PER_QUARTER, TICKS_PER_STEP, TrackKind, VoiceSpec,
+        MAX_AUDIO_TRACKS, MAX_BEND_RANGE, MAX_CLIP_NOTES, MAX_CLIPS_PER_TRACK, MAX_MIDI_TRACKS,
+        MAX_NODES, MAX_TEMPO_BPM, MIN_BEND_RANGE, MIN_TEMPO_BPM, MapMode, MapSpec, MidiClip,
+        MidiData, MidiEnvelopeParams, MidiSource, MidiTrack, MixerChannel, NodeDoc, NodeParam,
+        PortRef, PortamentoParams, Project, SamplePlayMode, SampleRegion, SynthParams,
+        SynthWaveform, TICKS_PER_BAR, TICKS_PER_QUARTER, TICKS_PER_STEP, TrackKind, VoiceSpec,
         default_audio_source_len, default_graph_doc,
     };
 
@@ -9647,6 +9655,19 @@ mod tests {
             project.validate().is_err(),
             "no audio track may be armed by a stale recording input"
         );
+    }
+
+    /// F-060 T3: the MIDI-track cap is a document bound like the audio one —
+    /// 32 tracks validate, the 33rd is rejected.
+    #[test]
+    fn midi_track_validation_rejects_overflow() {
+        let mut project = Project {
+            midi_tracks: vec![MidiTrack::default(); MAX_MIDI_TRACKS],
+            ..Project::default()
+        };
+        project.validate().expect("at the cap is fine");
+        project.midi_tracks.push(MidiTrack::default());
+        assert!(project.validate().is_err(), "beyond the cap must fail");
     }
 
     /// U6: the audio-track validate section enforces the caps.

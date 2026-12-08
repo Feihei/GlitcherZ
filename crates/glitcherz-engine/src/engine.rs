@@ -1078,12 +1078,12 @@ impl AudioEngine {
 
     /// R7: arms / updates a MIDI bake source for a track bitmask (`0` clears
     /// that source). Returns `false` when the command queue is full.
-    pub fn set_midi_bake(&mut self, node_id: u64, tracks: u16) -> bool {
+    pub fn set_midi_bake(&mut self, node_id: u64, tracks: u32) -> bool {
         self.send(EngineCommand::SetMidiBake { node_id, tracks })
     }
 
     /// R8: arms / updates a control bake source for a track bitmask.
-    pub fn set_ctrl_bake(&mut self, node_id: u64, tracks: u16) -> bool {
+    pub fn set_ctrl_bake(&mut self, node_id: u64, tracks: u32) -> bool {
         self.send(EngineCommand::SetCtrlBake { node_id, tracks })
     }
 

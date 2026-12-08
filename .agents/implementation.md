@@ -1997,3 +1997,15 @@ plan.md 此后只保留未完成项与活跃系列；下列系列的实施记录
 - **`MAX_MIDI_FANOUT` 4 → 8 的连带**：`midi_fanout_is_capped_and_validated` 原先假设「再加 3 个就到了 4 的上限」，且默认图只建了少量轨。改为用 `add_node` 现造 `MAX_MIDI_FANOUT - 1` 个合成器节点填满扇出；末尾的「重复连接幂等」改用**已在表内**的目标（表满时只能重连，不能新增）。
 - **测试**：`structure_queue_stays_within_its_budget`（≤ 4 MiB）、`the_exec_plan_stays_within_its_budget`（≤ 64 KiB）、`the_runtime_graph_stays_small`（≤ 16 KiB，注释里写明栈溢出的来历）、`control_clip_tables_stay_small`（clip ≤ 64 B / 表 ≤ 16 KiB / 曲线 ≤ 48 B）、`a_topology_swap_hands_the_old_plan_back`（换箱后旧 plan 从 trash 取回、且只取回一份）。
 - **门禁**：`cargo fmt --all` / `cargo clippy --workspace --all-targets -D warnings` 干净；`cargo test --workspace` = 1548 passed / 0 failed（沙箱外）。
+
+#### 容量预算 T3（F-060，2026-12-08 交付）
+
+- **工作量在哪**：常量本身是 2 个数字，真正要改的是**位宽**。R7/R8 的烤音位图（`RtGraph::{bake_midi, bake_ctrl}` → `baked_notes` / `baked_controls`）与录音静音位图都是按轨编号置位，`u16` 装不下第 17–32 轨：`1 << 16` 在 `u16` 上要么溢出（debug panic）要么静默归零。整链改 `u32`：`EngineCommand::{SetMidiBake, SetCtrlBake}` → `RtGraph::{set_midi_bake, set_ctrl_bake, baked_note, baked_control, set_bake, bake_bits}` → `AudioEngine::set_{midi,ctrl}_bake` → `ui/recording.rs` 的 `BTreeMap<u64, u32>`。`midi_output.rs` 与 `Sequencer::record_mute` 本来就是 `u32`，天然够用。
+- **顺手修掉一个潜伏连坐**：`block.rs` 两处烤音回放写的是 `for track in 0..MAX_AUTO_TRACKS.min(16)`。`baked_notes` 的位图是按 **MIDI 轨**置位的，拿控制轨数当上界纯属两者当时都是 16 的巧合；扩到 32 后第 17–32 轨会静默丢烤音（录音听起来就是"高编号轨没录到"）。改成各自正确的界（MIDI → `MAX_MIDI_TRACKS`，control → `MAX_AUTO_TRACKS`）。
+- **编译期不变量**（`realtime/mod.rs`）：`const _: () = assert!(MAX_MIDI_TRACKS <= u32::BITS as usize)` 与同形的 `MAX_AUTO_TRACKS` 断言。以后谁把轨道上限提到 64 而忘了换掩码，编译就失败，不必等到某条轨"莫名其妙录不到"。
+- **节点预算够用**：`allocate_track_chain` 每条 MIDI 轨只分配 2 个节点（instrument + delay，channel strip 复用 delay 作计量点）。32×2 + 16 音频轨 + mixer + master ≈ 82 < 128，`MAX_NODES` 不动。
+- **新的瓶颈（记录不扩）**：`MAX_MIXER_CHANNELS = 32`，48 条源轨无法全部落进同一个 mixer。通道数历来由用户手动增长，本期不改——要更多通道是 mixer 的容量问题。
+- **格式**：两侧上限只是校验界，不落字段，`PROJECT_VERSION` 不动。新工程在旧版本打开时会被 `validate` 拒绝（与既有的"上限即版本边界"口径一致）。
+- **实测**：`ExecPlan` 48 064 → **48 432 B**（+368：三条轨路由表各 +32 B、8 路扇出表 +256 B、计数 +16 B），预算断言从 64 KiB 收紧到 56 KiB；`GraphUpdate` 仍 7 176 B（plan 已装箱）；`GraphLevels` 140 B；`Sequencer` 50 040 B（`Box` 内，clip 表升到 32 轨 ≈ +112 KB 堆）。
+- **测试**：`midi_track_validation_rejects_overflow`（32 通过 / 33 拒绝）、`the_last_midi_track_is_scheduled`（第 32 轨的音符真的被调度，挡住「某处还写着 16」）、`bake_tables_upsert_clear_and_share_a_source` 增 `1 << 31` 掩码断言、编译期掩码位宽断言。
+- **门禁**：`cargo fmt --all` / `cargo clippy --workspace --all-targets -D warnings` 干净；`cargo test --workspace` = 1550 passed / 0 failed（沙箱外）。

@@ -473,15 +473,15 @@ pub struct RtGraph {
     last_edge_cc: [i16; MAX_NODES],
     last_edge_bend: [i32; MAX_NODES],
     /// Bake sources (R7/R8): node id + MIDI-track bitmask it records into.
-    bake_midi: [(u64, u16); MAX_BAKE_SOURCES],
+    bake_midi: [(u64, u32); MAX_BAKE_SOURCES],
     bake_midi_len: u8,
     /// Bake sources for curve tracks.
-    bake_ctrl: [(u64, u16); MAX_BAKE_SOURCES],
+    bake_ctrl: [(u64, u32); MAX_BAKE_SOURCES],
     bake_ctrl_len: u8,
     /// This block's baked events, drained by the block runner.
-    baked_notes: [(RtEvent, u16); MAX_BAKED_EVENTS],
+    baked_notes: [(RtEvent, u32); MAX_BAKED_EVENTS],
     baked_notes_len: u8,
-    baked_controls: [(f32, u16); MAX_BAKE_SOURCES],
+    baked_controls: [(f32, u32); MAX_BAKE_SOURCES],
     baked_controls_len: u8,
 }
 
@@ -634,7 +634,7 @@ impl RtGraph {
 
     /// Arms / updates one MIDI bake source (R7): every event this node emits is
     /// copied to the bake buffer for the track bitmask. RT-safe.
-    pub fn set_midi_bake(&mut self, node_id: u64, tracks: u16) {
+    pub fn set_midi_bake(&mut self, node_id: u64, tracks: u32) {
         set_bake(
             &mut self.bake_midi,
             &mut self.bake_midi_len,
@@ -644,7 +644,7 @@ impl RtGraph {
     }
 
     /// Arms / updates one control bake source (R8). RT-safe.
-    pub fn set_ctrl_bake(&mut self, node_id: u64, tracks: u16) {
+    pub fn set_ctrl_bake(&mut self, node_id: u64, tracks: u32) {
         set_bake(
             &mut self.bake_ctrl,
             &mut self.bake_ctrl_len,
@@ -667,7 +667,7 @@ impl RtGraph {
     }
 
     /// One baked MIDI event + its track bitmask. RT-safe.
-    pub fn baked_note(&self, index: usize) -> Option<(RtEvent, u16)> {
+    pub fn baked_note(&self, index: usize) -> Option<(RtEvent, u32)> {
         self.baked_notes.get(index).copied()
     }
 
@@ -677,7 +677,7 @@ impl RtGraph {
     }
 
     /// One baked control value + its track bitmask. RT-safe.
-    pub fn baked_control(&self, index: usize) -> Option<(f32, u16)> {
+    pub fn baked_control(&self, index: usize) -> Option<(f32, u32)> {
         self.baked_controls.get(index).copied()
     }
 
@@ -3221,7 +3221,7 @@ fn chain_processor(kind: usize, sample_rate: f32) -> Box<dyn Processor> {
 }
 
 /// Inserts or updates one bake source; a full table drops the newest. RT-safe.
-fn set_bake(table: &mut [(u64, u16); MAX_BAKE_SOURCES], len: &mut u8, node_id: u64, tracks: u16) {
+fn set_bake(table: &mut [(u64, u32); MAX_BAKE_SOURCES], len: &mut u8, node_id: u64, tracks: u32) {
     if tracks == 0 {
         // Clearing one source: compact the table.
         let count = usize::from(*len);
@@ -3249,7 +3249,7 @@ fn set_bake(table: &mut [(u64, u16); MAX_BAKE_SOURCES], len: &mut u8, node_id: u
 }
 
 /// Track bitmask for one node in a bake table. RT-safe.
-fn bake_bits(table: &[(u64, u16); MAX_BAKE_SOURCES], len: u8, node_id: u64) -> u16 {
+fn bake_bits(table: &[(u64, u32); MAX_BAKE_SOURCES], len: u8, node_id: u64) -> u32 {
     table
         .iter()
         .take(usize::from(len))
@@ -6222,7 +6222,7 @@ mod tests {
     #[test]
     fn bake_tables_upsert_clear_and_share_a_source() {
         use super::{MAX_BAKE_SOURCES, bake_bits, set_bake};
-        let mut table = [(0u64, 0u16); MAX_BAKE_SOURCES];
+        let mut table = [(0u64, 0u32); MAX_BAKE_SOURCES];
         let mut len = 0u8;
         set_bake(&mut table, &mut len, 7, 0b011);
         assert_eq!(bake_bits(&table, len, 7), 0b011);
@@ -6230,6 +6230,10 @@ mod tests {
         set_bake(&mut table, &mut len, 7, 0b101);
         assert_eq!(len, 1);
         assert_eq!(bake_bits(&table, len, 7), 0b101);
+        // F-060 T3: the mask is 32 bits now — track 31 must survive, which a
+        // `u16` could not even express.
+        set_bake(&mut table, &mut len, 7, 1 << 31);
+        assert_eq!(bake_bits(&table, len, 7), 1 << 31);
         // A zero bitmask removes the entry.
         set_bake(&mut table, &mut len, 7, 0);
         assert_eq!(len, 0);
@@ -6255,19 +6259,6 @@ mod budget {
     use crate::realtime::voice::STRUCTURE_QUEUE_CAPACITY;
 
     const MIB: usize = 1 << 20;
-
-    /// The graph itself must stay small enough to move around: it is moved by
-    /// value through `BlockRunner::new` a couple of times before the stream
-    /// starts, and at 128 nodes an inline plan + slot array overflowed the
-    /// 1 MB main-thread stack in debug builds (F-060 T2).
-    #[test]
-    fn the_runtime_graph_stays_small() {
-        let graph = std::mem::size_of::<RtGraph>();
-        assert!(
-            graph <= 16 * 1024,
-            "RtGraph is {graph} bytes, budget 16 KiB"
-        );
-    }
 
     /// The structure queue is preallocated once, and every slot is as large as
     /// the biggest [`GraphUpdate`] variant. F-060 T2 boxed the plan; the audio

@@ -459,11 +459,11 @@ pub enum EngineCommand {
     /// Arm / update a MIDI bake source (R7): the node's event output is copied
     /// into the capture ring for the tracks in the bitmask (bit `n` = track
     /// `n`). `tracks == 0` clears that source.
-    SetMidiBake { node_id: u64, tracks: u16 },
+    SetMidiBake { node_id: u64, tracks: u32 },
     /// Arm / update a control bake source (R8): the node's block control value
     /// is copied into the control capture ring for the curve tracks in the
     /// bitmask. `tracks == 0` clears that source.
-    SetCtrlBake { node_id: u64, tracks: u16 },
+    SetCtrlBake { node_id: u64, tracks: u32 },
     /// Clear every bake source (take ended). RT-safe.
     ClearBakes,
     /// Sequencer transport / configuration.

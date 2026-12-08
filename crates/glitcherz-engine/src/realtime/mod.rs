@@ -101,7 +101,14 @@ pub const FIXED_BLOCK_SIZE: usize = 128;
 /// The active track count is sent from the control side via
 /// `SequencerCommand::SetMidiTrackCount`;
 /// graph routing tables for unconfigured tracks are entirely empty slots (inert).
-pub const MAX_MIDI_TRACKS: usize = 16;
+pub const MAX_MIDI_TRACKS: usize = 32;
+
+// F-060 T3 D15: the R7/R8 bake masks and the record-mute mask are `u32` —
+// one bit per track. A cap beyond 32 would make `1 << track` wrap silently,
+// so the invariant is checked at compile time instead of being discovered
+// through a mysteriously silent track.
+const _: () = assert!(MAX_MIDI_TRACKS <= u32::BITS as usize);
+const _: () = assert!(automation::MAX_AUTO_TRACKS <= u32::BITS as usize);
 
 /// Default (new project) MIDI track count.
 pub const DEFAULT_MIDI_TRACKS: usize = 4;

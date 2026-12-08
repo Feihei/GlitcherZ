@@ -490,8 +490,9 @@ impl GlitcherZApp {
         // bake entry.
         let (midi_bakes, ctrl_bakes) = {
             let doc = &self.project().graph;
-            let mut midi_bakes: std::collections::BTreeMap<u64, u16> = Default::default();
-            let mut ctrl_bakes: std::collections::BTreeMap<u64, u16> = Default::default();
+            // F-060 T3: 32-bit masks — a `u16` could not even hold track 31.
+            let mut midi_bakes: std::collections::BTreeMap<u64, u32> = Default::default();
+            let mut ctrl_bakes: std::collections::BTreeMap<u64, u32> = Default::default();
             for &track in &midi_armed {
                 if let Some(cable) = doc.track_input_source(TrackKind::Midi, track)
                     && let PortRef::Node(id) = cable.from
