@@ -389,7 +389,7 @@ Spec：`spec/flac-export.md`（D1–D12 + 验收）。
 Spec：`spec/capacity-budget.md`（D1–D11 + 实测表）。
 
 - **T1（已交付）**：曲线锚点 64 → 512，同时把 `RtAutomation::points` 从定长 `[_; 64]` 改成控制侧 `Vec`——定长 512 内联会让 16 条控制轨常驻 8.4 MiB，改堆后反而降到 128 KiB（`RtControlClip` 560 → 64 B）。小节 256 → 1024、`MAX_MARKERS` 32 → 128。pending offs 16 → 64，并修掉「满表覆盖槽 0」的静默挂音：改成保留最早到期的 64 个 off，被挤掉的音符当天收尾。
-- **T2（同批第二笔）**：节点 64 → 128、接线 256 → 512、MIDI 扇出 4 → 8；`ExecPlan` 随节点翻倍到 ~47 KiB，结构队列 256 → 128 槽，队列内存与扩容前持平（~6 MiB）。PDC 环仍按 16 384 帧/节点（满 128 节点 16 MiB），懒分配留作后续。
+- **T2（已交付）**：节点 64 → 128、接线 256 → 512、MIDI 扇出 4 → 8。`ExecPlan` 随节点翻倍到 48 KiB，所以 plan 改成装箱传递（旧箱经新的 plan 垃圾队列回控制线程）——队列 256 槽从 6.0 MiB 降到 1.75 MiB；顺手把 61 KiB 的 slot 表挪上堆，`RtGraph` 60 → 10.3 KiB、`BlockRunner` 50 → 18.4 KiB（T2 首跑 `batch_cli` 就是被 debug 栈溢出挡住的）。PDC 环仍按 16 384 帧/节点（满 128 节点 16 MiB），懒分配留作后续。
 - **不做**：拍号变化点扩容（`SetMeterMarkers` 内联 `[MeterSeg; 65]` 随命令队列常驻，正解是改走 structure queue）、MIDI 轨 16 → 32 / 音频轨 8 → 16（牵动 `u16` bake 掩码与 UI 布局，另立 T3）、每 clip 音符上限（引擎侧早已无硬上限）。
 - **门禁**：每个 T 一批 commit；`size_of` 探针改成的预算断言挡住「把曲线改回定长」「往 `ExecPlan` 再塞一张 `[_; 128]` 表」这类膨胀。
 

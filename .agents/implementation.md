@@ -1986,3 +1986,14 @@ plan.md 此后只保留未完成项与活跃系列；下列系列的实施记录
 - **pending offs 16 → 64 并修掉挂音**：旧 `set_pending_off` 满表时「回落到槽 0」，等于**静默覆盖**另一个音符的 off——那个音符要等到 panic / All Notes Off 才停。现在满表保留**最早到期**的 64 个：新 off 更早则挤掉表内最晚的（返回它，调用方当天发 `Off`），更晚则直接给新音符发 `Off`，表原样保留。错误从「静默挂音」降级为「最长的那几个音被提前收尾」。`synth.rs` 的编译期断言由 `MAX_VOICES ==` 放宽为 `<=`（多出来的槽只是提前排好的 off，代价为零）。
 - **测试**：`a_full_document_curve_loads_whole`（512 锚点整条进 clip、端点保持）、`a_full_pending_off_table_never_leaves_a_hanging_note`（填满 64 槽 → 挤掉最晚者并报告音高 / 更晚的 off 不驱逐早期 off / 同音高复用同一槽不新增）、`curve_upsert_stops_at_the_save_limit` 改为与上限无关的写法（原先写死 tick 1000，512 锚点时正好撞上既有锚点）。
 - **门禁**：`cargo fmt --all` / `cargo clippy --workspace --all-targets -D warnings` 干净；`cargo test --workspace` = 1545 passed / 0 failed（沙箱外；期间两次 `LNK1104` 为链接器偶发占用，重跑即过）。
+
+#### 容量预算 T2（F-060，2026-12-08 交付）
+
+- **为什么不是简单地把常量乘 2**：结构队列按**最大变体**分配槽位，`ExecPlan` 随节点 64 → 128 从 24 320 B 涨到 48 064 B，256 槽就是 12 MiB，且每次推/弹都搬一整份 plan。真正要做的第一件事是让「重负载」在队列里只占一个指针——clip 表早就这么做了（`Box<MidiClipTable>` / `Box<ControlClipTable>`），plan 漏了。
+- **plan 装箱**：`GraphUpdate::SetTopology { plan: Box<ExecPlan> }`；`RtGraph.plan` 也是 `Box`，`apply_update` 用 `mem::replace` 换箱（指针交换，不拷 48 KiB）。
+- **旧箱的归宿（新通道）**：RT 线程不能 drop，所以新增 `plan_trash_channel()`（8 槽，`graph.rs`）：`RtGraph::recycle_plan` 把旧箱推回控制线程，`AudioEngine::reclaim_plans()` 在既有的 reclaim 节奏里排空；推不进就先存 `plan_parked`，两个都满才 `mem::forget`（与 `trash_audio_clips` 的有界泄漏策略一致）。消费端由 `graph.take_plan_trash()` 交给引擎——**必须在 `BlockRunner::new` 之前取走**（graph 一旦进 runner 就拿不到了）。
+- **槽数保持 256**：装载工程仍是一次一节点 + 一张 clip 表的突发（数量级 = 节点数 + 轨道数），256 是余量，不是可省的；装箱后 256 × 7 176 = **1.75 MiB**（原 6.0 MiB）。剩下的最大变体是内联的 `AudioClipTable`（~7 KiB），再装箱得让处理器存 box，收益不值，`#[allow(clippy::large_enum_variant)]` 保留并写明原因。
+- **`slots` 上堆（意外但必须）**：T2 首跑 `cargo test --workspace`，`batch_cli::wav_renders_the_edited_document` 子进程直接 `thread 'main' has overflowed its stack`。原因是 `RtGraph` 在 128 节点下，`slots: [Option<NodeSlot>; 128]` = 61 KiB，加上 plan 与 PDC 表接近 90 KiB，而它在 `GraphCompiler::empty_graph` → `BlockRunner::new` → `Box::new(...)` 之间被按值搬几次，debug 下每次都是真实拷贝，1 MB 主线程栈不够。改成 `Box<[Option<NodeSlot>]>`（用 `collect` 直接写进堆，避开 `Box::new([...])` 先栈上物化再拷的坑）后：`RtGraph` 60 → **10.3 KiB**、`BlockRunner` 50 → **18.4 KiB**。
+- **`MAX_MIDI_FANOUT` 4 → 8 的连带**：`midi_fanout_is_capped_and_validated` 原先假设「再加 3 个就到了 4 的上限」，且默认图只建了少量轨。改为用 `add_node` 现造 `MAX_MIDI_FANOUT - 1` 个合成器节点填满扇出；末尾的「重复连接幂等」改用**已在表内**的目标（表满时只能重连，不能新增）。
+- **测试**：`structure_queue_stays_within_its_budget`（≤ 4 MiB）、`the_exec_plan_stays_within_its_budget`（≤ 64 KiB）、`the_runtime_graph_stays_small`（≤ 16 KiB，注释里写明栈溢出的来历）、`control_clip_tables_stay_small`（clip ≤ 64 B / 表 ≤ 16 KiB / 曲线 ≤ 48 B）、`a_topology_swap_hands_the_old_plan_back`（换箱后旧 plan 从 trash 取回、且只取回一份）。
+- **门禁**：`cargo fmt --all` / `cargo clippy --workspace --all-targets -D warnings` 干净；`cargo test --workspace` = 1548 passed / 0 failed（沙箱外）。

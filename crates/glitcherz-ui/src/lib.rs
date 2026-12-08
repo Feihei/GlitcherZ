@@ -2803,6 +2803,9 @@ impl eframe::App for GlitcherZApp {
         // F-041 M10: control clip tables now travel in boxes, so the displaced
         // allocations need the same control-thread drain.
         self.engine.reclaim_control_clips();
+        // F-060 T2: execution plans travel boxed as well (a topology swap
+        // hands the old plan back through the trash queue).
+        self.engine.reclaim_plans();
 
         // R2: recording housekeeping (spec `recording.md`) — drain the capture
         // tap and advance pre-roll → recording. Runs before the transport

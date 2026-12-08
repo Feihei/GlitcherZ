@@ -42,7 +42,8 @@ T1 落地后复测（同一探针）：
 | `ControlClipTable` | 71 680 B | **8 192 B** |
 | 16 条控制轨常驻 | 1.1 MiB | **128 KiB** |
 | `pending_offs` | 4 KiB | 16 KiB（64 槽 × 16 B × 16 轨） |
-| `ExecPlan` / `GraphUpdate` / 结构队列 | 24 320 / 24 672 / 6.0 MiB | 不变（T2 处理） |
+| `ExecPlan` / `GraphUpdate` / 结构队列 | 24 320 / 24 672 / 6.0 MiB | T2 后 48 064 / 7 176 / **1.75 MiB** |
+| `RtGraph` / `BlockRunner` | ~60 / ~50 KiB | **10.3 / 18.4 KiB**（plan 与 slots 上堆） |
 
 ## 3. 决策
 
@@ -58,14 +59,16 @@ T1 落地后复测（同一探针）：
 | D6 | **`MAX_MARKERS` 32 → 128**：纯文档 `Vec` 界（标记不进命令队列），小节数涨 4 倍后 32 个标记太薄。 |
 | D7 | **不做 meter 变化点扩容**（保持 64）：`EngineCommand::SetMeterMarkers` 内联 `[MeterSeg; 65]`（12 B/条 ≈ 780 B），随命令队列 1 024 槽常驻；扩到 256 会让整条命令队列 +2 MB。正解是拍号表改走 structure queue，单独立项。 |
 
-### T2（结构尺寸，需要同时压别处才能不涨内存）
+### T2（结构尺寸：节点的代价全是间接的，先把「按最大变体分配」的浪费去掉）
 
 | ID | 决策 |
 | :--- | :--- |
 | D8 | **节点 64 → 128 / 接线 256 → 512 / MIDI 扇出 4 → 8**（model 与 engine 常量必须同值）。 |
-| D9 | **结构队列 256 → 128 槽**：`ExecPlan` 随节点翻倍到 ~47 KiB（`event_out` 32 KiB），128 × 47 KiB ≈ 6.0 MiB —— **节点翻倍而队列内存与今天持平**。槽数够用：生产者（UI 线程）每个编辑动作推 1–3 条，消费者每块（2.7 ms）排空一次，128 槽是几十帧的积压余量。 |
-| D10 | **PDC 环维持 16 384 帧/节点**（128 KiB），满 128 节点 = 16 MiB，本期接受。按需分配需要在 plan 由「无补偿」转「有补偿」时重装上游节点（补偿可以在不重装节点的前提下被新 plan 激活），超出本期；好在 `push_history` / `sum_into_delayed` 早已按 `history.len() / 2` 取容量，后续瘦身不用碰热路径。 |
-| D11 | **预算回归测试**：断言 `STRUCTURE_QUEUE_CAPACITY × size_of::<GraphUpdate>()` ≤ 8 MiB、`size_of::<ControlClipTable>()` ≤ 16 KiB、`size_of::<RtControlClip>()` ≤ 64 B。挡住「有人把曲线改回定长」「有人往 `ExecPlan` 里再塞一张 `[_; 128]` 表」这类无意识膨胀。 |
+| D9 | **plan 改成装箱传递**：`GraphUpdate::SetTopology { plan: Box<ExecPlan> }`。结构队列的槽按**最大变体**分配，`ExecPlan` 翻倍到 48 KiB 会让 256 槽变成 12 MiB——而且每次推/弹都要搬 48 KiB。装箱后槽降到 7 KiB（剩下的最大变体是内联的 `AudioClipTable`），队列 **1.75 MiB**，音频率上的交换退化成指针交换。 |
+| D10 | **plan 垃圾队列**（新增 `plan_trash_channel`，8 槽）：RT 线程只做 `mem::replace` 换箱，旧箱经这条通道回控制线程 drop（`AudioEngine::reclaim_plans`，与 clip 表的 trash 同一条 poll 节奏）；队列满时先存一个 `plan_parked` 槽，两个都满才 `mem::forget`（有界泄漏，沿用音频表 trash 的既有策略）。RT 线程仍然零分配、零释放。 |
+| D11 | **`slots` 上堆**：`[Option<NodeSlot>; MAX_NODES]`（128 节点 = 61 KiB）改成 `Box<[Option<NodeSlot>]>`，用 `collect` 直接写进堆（**不**用 `Box::new([...])`，那会先在栈上物化整张表）。`RtGraph` 从 ~60 KiB 降到 **10.3 KiB**、`BlockRunner` 从 ~50 KB 降到 **18.4 KB**。这条不是「优化」而是必需项：T2 首跑 `batch_cli` 就因 debug 栈溢出（1 MB 主线程栈）而失败。 |
+| D12 | **PDC 环维持 16 384 帧/节点**（128 KiB），满 128 节点 = 16 MiB，本期接受。按需分配需要在 plan 由「无补偿」转「有补偿」时重装上游节点（补偿可以在不重装节点的前提下被新 plan 激活），超出本期；好在 `push_history` / `sum_into_delayed` 早已按 `history.len() / 2` 取容量，后续瘦身不用碰热路径。 |
+| D13 | **预算回归测试**：`STRUCTURE_QUEUE_CAPACITY × size_of::<GraphUpdate>()` ≤ 4 MiB、`size_of::<ExecPlan>()` ≤ 64 KiB、`size_of::<RtGraph>()` ≤ 16 KiB、`size_of::<ControlClipTable>()` ≤ 16 KiB、`size_of::<RtControlClip>()` ≤ 64 B。挡住「把曲线改回定长」「往 `ExecPlan` 再塞一张 `[_; 128]` 表」「把 plan 塞回队列」这类无意识膨胀。 |
 
 ### 不做（本期）
 
@@ -86,15 +89,17 @@ T1 落地后复测（同一探针）：
 ### T2
 
 1. `model` / `engine/realtime/graph.rs`：`MAX_NODES` 64 → 128、`MAX_CABLES` 256 → 512、`MAX_MIDI_FANOUT` 4 → 8。
-2. `engine/realtime/voice.rs`：`STRUCTURE_QUEUE_CAPACITY` 256 → 128。
-3. `graph.rs` 测试模块：预算断言（D11）。
+2. `graph.rs`：`SetTopology.plan` 装箱、`plan_trash_channel`（8 槽）+ `RtGraph::{take_plan_trash, recycle_plan}`；`slots` 改 `Box<[Option<NodeSlot>]>`。
+3. `engine.rs` / `ui`：取走 plan 垃圾消费端，`reclaim_plans()` 与既有 reclaim 同帧排空。
+4. `graph.rs` 测试模块：预算断言（D13）+ 旧 plan 回收断言。
 
 ## 5. 测试
 
 - 曲线：512 锚点的曲线能完整进 `RtControlClip` 且在两端保持端点值；`Smooth` 插值在 512 点下与模型 `sample_curve` 的镜像点一致（沿用既有镜像测试的采样点）；500 点曲线经 `headless` 装配后点数不减。
 - pending offs：64 个同时挂起不互相覆盖；第 65 个到来时挤出「最晚到期」的那个并当天发 off，表内仍在的 64 个按原时刻释放（不挂音）。
 - 小节：`MAX_ARRANGEMENT_BARS` 边界（1023 小节合法、1025 越界报错）。
-- 预算：`GraphUpdate` × 队列槽数 ≤ 8 MiB、`ControlClipTable` ≤ 16 KiB、`RtControlClip` ≤ 64 B。
+- 预算：`GraphUpdate` × 队列槽数 ≤ 4 MiB、`ExecPlan` ≤ 64 KiB、`RtGraph` ≤ 16 KiB、`ControlClipTable` ≤ 16 KiB、`RtControlClip` ≤ 64 B。
+- 拓扑交换：旧 plan 经 `plan_trash_channel` 回到控制线程（断言拿到了被替换的那一份、且只回一份）。
 - 回归：`cargo test --workspace` 全绿；节点/接线上限的既有校验测试改为引用常量（不写死 64/256）。
 
 ## 6. 风险
@@ -103,4 +108,4 @@ T1 落地后复测（同一探针）：
 | :--- | :--- |
 | `RtControlClip` 失去 `Copy` 后有隐藏的按值使用 | 编译器直接报错；已核对求值路径全为引用，`mem::replace` 只作用于 `Box<ControlClipTable>` 指针 |
 | Vec 让 RT 线程持有堆指针 | 与 `MidiClipTable`（note `Vec`）同一套协议：控制侧建、RT 只读、旧表经 trash queue 回控制线程 drop |
-| 128 槽结构队列被瞬时打满 | 满时 `expect` 在**控制线程** panic（不违铁律），且 128 槽 ≈ 几十帧积压；PDC 环限制（16 MiB）已记录为后续项 |
+| 结构队列被瞬时打满 | 槽数保持 256（装载工程的突发是一次一节点 + 一张 clip 表）；满时 `expect` 在**控制线程** panic，不违铁律。PDC 环 16 MiB 与「音频表仍内联」记录为后续项 |

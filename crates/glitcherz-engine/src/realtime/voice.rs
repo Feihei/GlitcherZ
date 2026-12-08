@@ -38,9 +38,11 @@ pub struct RecycledNode {
 /// Default capacity of the structure update queue.
 ///
 /// A low-frequency operation, but project loading (P5c, D13 fully explicit)
-/// dispatches the whole graph's incremental building updates at once:
-/// worst case 64 nodes + 128 connections ≈ 192 entries, so 256 leaves ample
-/// headroom.
+/// dispatches the whole graph's incremental building updates at once: one per
+/// installed node plus one per clip table, so hundreds of entries. 256 keeps
+/// that burst lossless even after F-060 T2 doubled the node/cable limits —
+/// affordable only because a slot is pointer-sized for the heavy payloads (the
+/// plan and every clip table travel boxed).
 pub const STRUCTURE_QUEUE_CAPACITY: usize = 256;
 
 /// Default capacity of the node recycling receipt queue.

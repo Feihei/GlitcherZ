@@ -134,6 +134,11 @@ pub struct AudioEngine {
     /// Displaced control clip tables (F-041 M10): the box owns the allocation,
     /// drained by [`AudioEngine::reclaim_control_clips`].
     control_trash: rtrb::Consumer<Box<crate::realtime::ControlClipTable>>,
+    /// Displaced execution plans (F-060 T2): the plan travels boxed, so a
+    /// topology swap hands the old box back here; drained by
+    /// [`AudioEngine::reclaim_plans`]. `None` only if the graph was built
+    /// without a trash consumer (tests).
+    plan_trash: Option<rtrb::Consumer<Box<crate::realtime::ExecPlan>>>,
     /// Capture ring consumer end (spec `recording.md` D6): live input events
     /// stamped with the transport position, drained by
     /// [`AudioEngine::drain_captured`] on the control thread.
@@ -202,7 +207,8 @@ impl AudioEngine {
         // Initial processing graph: main output only (P5c, D13 fully
         // explicit). The project document builds the graph step by step via
         // add_node / connect_nodes granularity (UI layer glue).
-        let (compiler, graph) = GraphCompiler::empty_graph(sample_rate_f32, FIXED_BLOCK_SIZE);
+        let (compiler, mut graph) = GraphCompiler::empty_graph(sample_rate_f32, FIXED_BLOCK_SIZE);
+        let plan_trash = graph.take_plan_trash();
 
         let feedback = Feedback::new();
         let sequencer = Sequencer::new(sample_rate_f32);
@@ -251,8 +257,9 @@ impl AudioEngine {
                 None
             }
         };
-        // Boxed on purpose: `BlockRunner` is ~50 KB (the graph carries a fixed
-        // per-node event buffer table), and cpal's `build_output_stream` passes
+        // Boxed on purpose: `BlockRunner` was ~50 KB before F-060 T2 and is
+        // ~18 KB now (the plan and the node slots moved to the heap), and
+        // cpal's `build_output_stream` passes
         // the callback closure by value through a stack of generic
         // sample-format layers. Each of those layers keeps its own copy, which
         // is fine for a pointer-sized capture but overflows the main thread's
@@ -335,6 +342,7 @@ impl AudioEngine {
             audio_trash: audio_trash_rx,
             midi_trash: midi_trash_rx,
             control_trash: control_trash_rx,
+            plan_trash,
             capture: capture_rx,
             capture_control: control_rx,
             capture_overflow,
@@ -368,7 +376,8 @@ impl AudioEngine {
         let sample_rate_f32 = convert::sample_rate_to_f32(sample_rate);
         let (command_tx, command_rx) = command_channel(COMMAND_QUEUE_CAPACITY);
         let commands = CommandSender(Arc::new(Mutex::new(command_tx)));
-        let (compiler, graph) = GraphCompiler::empty_graph(sample_rate_f32, FIXED_BLOCK_SIZE);
+        let (compiler, mut graph) = GraphCompiler::empty_graph(sample_rate_f32, FIXED_BLOCK_SIZE);
+        let plan_trash = graph.take_plan_trash();
         let feedback = Feedback::new();
         let sequencer = Sequencer::new(sample_rate_f32);
         let (structure_tx, structure_rx) = structure_channel();
@@ -415,6 +424,7 @@ impl AudioEngine {
             audio_trash: audio_trash_rx,
             midi_trash: midi_trash_rx,
             control_trash: control_trash_rx,
+            plan_trash,
             capture: capture_rx,
             capture_control: control_rx,
             capture_overflow,
@@ -672,6 +682,17 @@ impl AudioEngine {
     pub fn reclaim_control_clips(&mut self) {
         while let Ok(_table) = self.control_trash.pop() {
             // Dropped here: control-thread deallocation only.
+        }
+    }
+
+    /// Drains the displaced-plan trash queue (F-060 T2): drops old execution
+    /// plans on the **control thread**. Called beside
+    /// [`AudioEngine::reclaim_control_clips`].
+    pub fn reclaim_plans(&mut self) {
+        if let Some(trash) = &mut self.plan_trash {
+            while let Ok(_plan) = trash.pop() {
+                // Dropped here: control-thread deallocation only.
+            }
         }
     }
 

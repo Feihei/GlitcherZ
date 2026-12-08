@@ -26,7 +26,7 @@
 //!   upgraded into a real node [`ChannelStripProcessor`]; each MIDI track is
 //!   connected to its own instrument by default.
 
-use rtrb::Producer;
+use rtrb::{Consumer, Producer};
 
 use crate::realtime::DEFAULT_MIDI_TRACKS;
 use crate::realtime::MAX_MIDI_TRACKS;
@@ -54,10 +54,10 @@ use crate::realtime::synth::SynthProcessor;
 use crate::realtime::voice::RecycledNode;
 
 /// Graph capacity limit (D1): node count.
-pub const MAX_NODES: usize = 64;
+pub const MAX_NODES: usize = 128;
 /// Graph capacity limit (D1): cable count (P5f: 256 — a full 32-channel
 /// mixer consumes 32 cables on its own).
-pub const MAX_CABLES: usize = 256;
+pub const MAX_CABLES: usize = 512;
 /// Graph capacity limit (P5f D14/D15): max in-edges per node — only mixer
 /// nodes can reach this; every other node takes ≤ 1 in-edge (D14) and the
 /// master output exactly 1 (D16), enforced at compile time via [`NodeKind`].
@@ -77,7 +77,23 @@ pub const MAX_DEPLOYMENTS: usize = 4;
 /// Maximum nodes removed in a single structural update (≥ track trio + effects, 7).
 pub const MAX_REMOVALS: usize = 8;
 /// Maximum instrument nodes a single MIDI track can fan out to simultaneously (D7).
-pub const MAX_MIDI_FANOUT: usize = 4;
+pub const MAX_MIDI_FANOUT: usize = 8;
+/// Capacity of the plan-garbage queue (audio thread → control thread).
+///
+/// F-060 T2: the execution plan travels **boxed** through the structure queue,
+/// so a slot is pointer-sized instead of ~48 KiB. The audio thread swaps boxes
+/// (no copy, no allocation) and hands the displaced one back here for the
+/// control thread to drop; a full queue parks one box in the graph and, in the
+/// pathological case, forgets it (the same bounded-leak policy the audio clip
+/// trash uses) — never a heap drop on the audio thread.
+pub const PLAN_TRASH_CAPACITY: usize = 8;
+
+/// Endpoints of the plan-garbage queue. **Not RT-safe**; constructed before
+/// the stream starts.
+pub fn plan_trash_channel() -> (Producer<Box<ExecPlan>>, Consumer<Box<ExecPlan>>) {
+    rtrb::RingBuffer::new(PLAN_TRASH_CAPACITY)
+}
+
 /// Per-node PDC history depth, in frames (S2-3). Every installed node keeps a
 /// stereo ring of this length; compensation delays are clamped below it so a
 /// pathological plugin latency cannot index out of bounds. 16384 frames is
@@ -410,8 +426,24 @@ impl NodeSlot {
 /// Structural changes only do pointer moves and `Copy` overwrites
 /// ([`RtGraph::apply_update`]); the processing path is allocation-free.
 pub struct RtGraph {
-    slots: [Option<NodeSlot>; MAX_NODES],
-    plan: ExecPlan,
+    /// Node slots. Heap-owned (F-060 T2): at 128 nodes the array is ~61 KiB,
+    /// and every move of the graph (construction, `BlockRunner` boxing) would
+    /// otherwise copy it on the stack — debug builds overflowed the 1 MB main
+    /// thread stack at startup. One control-side allocation before the stream
+    /// starts; the audio thread only indexes it.
+    slots: Box<[Option<NodeSlot>]>,
+    /// Current execution plan (F-060 T2: boxed). A topology swap is a pointer
+    /// exchange; the displaced box goes back to the control thread through
+    /// [`PLAN_TRASH_CAPACITY`]'s queue so nothing is freed here.
+    plan: Box<ExecPlan>,
+    /// Displaced plans (audio → control thread). Same protocol as the clip
+    /// trash queues; `plan_trash_rx` is taken by the engine and drained there.
+    plan_trash: Producer<Box<ExecPlan>>,
+    plan_trash_rx: Option<Consumer<Box<ExecPlan>>>,
+    /// One plan that did not fit the trash queue (retried on the next swap;
+    /// only a control thread that stops draining for ~8 topologies reaches
+    /// the bounded-forget fallback).
+    plan_parked: Option<Box<ExecPlan>>,
     /// Per-in-edge latency compensation in frames (S2-3), derived from the
     /// plan on every topology swap. Kept out of [`ExecPlan`] so the structural
     /// update payload stays small.
@@ -472,16 +504,21 @@ const BEND_RANGE_MAX: f32 = 24.0;
 /// the queue live in the ring buffer's preallocated storage; after the audio
 /// thread `take`s all heap resources, dropping the leftover values performs
 /// no heap operations.
-#[allow(clippy::large_enum_variant)] // SetTopology dwarfs SetAudioClips;
-// the queue preallocates by the largest
-// variant either way (same trade-off as
-// SequencerCommand::SetTrackClips).
+// F-060 T2 boxed the plan, which left `SetAudioClips` as the largest variant
+// (an inline `AudioClipTable`, ~7 KiB): a slot is sized by it either way (same
+// trade-off as `SequencerCommand::SetTrackClips`), and the whole queue costs
+// ~1.8 MiB at 256 slots. Boxing that table too would mean the processor stores
+// boxes; not worth it until the queue footprint actually matters.
+#[allow(clippy::large_enum_variant)]
 pub enum GraphUpdate {
     /// Swaps in the whole execution plan and applies incremental
     /// installs/removals (removals first, then installs).
     SetTopology {
-        /// New execution plan (`Copy` overwrite).
-        plan: ExecPlan,
+        /// New execution plan. Boxed (F-060 T2) so a queue slot stays
+        /// pointer-sized: the audio thread swaps the box in and sends the
+        /// displaced one back through [`plan_trash_channel`]. Allocated on
+        /// the control thread, never on the audio thread.
+        plan: Box<ExecPlan>,
         /// Nodes to install (output buffers already allocated on the control side).
         deployments: [NodeDeployment; MAX_DEPLOYMENTS],
         /// Number of valid installs.
@@ -558,9 +595,15 @@ impl RtGraph {
     /// output/aux buffers are heap-allocated; construction only).
     pub fn new(block_size: usize) -> Self {
         let block_size = block_size.max(1);
+        let (plan_trash, plan_trash_rx) = plan_trash_channel();
         Self {
-            slots: std::array::from_fn(|_| None),
-            plan: ExecPlan::EMPTY,
+            // Filled straight into the heap (`collect`), never materialised on
+            // the stack first.
+            slots: (0..MAX_NODES).map(|_| None).collect(),
+            plan: Box::new(ExecPlan::EMPTY),
+            plan_trash,
+            plan_trash_rx: Some(plan_trash_rx),
+            plan_parked: None,
             pdc_delay: [[0; MAX_IN_EDGES]; MAX_NODES],
             block_size,
             aux: Some(AudioBuffer::new(2, block_size)),
@@ -578,6 +621,15 @@ impl RtGraph {
             baked_controls: [(0.0, 0); MAX_BAKE_SOURCES],
             baked_controls_len: 0,
         }
+    }
+
+    /// Hands the plan-garbage consumer to the control thread (the engine drains
+    /// it every poll). Not taken = the queue fills after
+    /// [`PLAN_TRASH_CAPACITY`] swaps and the graph falls back to parking one
+    /// box, then to a bounded forget.
+    /// **Not RT-safe** (control side, before the stream starts).
+    pub fn take_plan_trash(&mut self) -> Option<Consumer<Box<ExecPlan>>> {
+        self.plan_trash_rx.take()
     }
 
     /// Arms / updates one MIDI bake source (R7): every event this node emits is
@@ -711,7 +763,10 @@ impl RtGraph {
                 events: NodeEvents::default(),
             });
         }
-        self.plan = plan;
+        // F-060 T2: swap the box in and hand the displaced one to the control
+        // thread. Never dropped here — the RT rules forbid deallocating.
+        let displaced = std::mem::replace(&mut self.plan, plan);
+        self.recycle_plan(displaced);
         self.compute_pdc();
         // A new plan may point a curve at a different node: forget the last
         // emitted value so the next sampled block always delivers one (the
@@ -720,6 +775,27 @@ impl RtGraph {
         self.last_bend = [i32::MIN; MAX_AUTO_TRACKS];
         self.last_edge_cc = [-1; MAX_NODES];
         self.last_edge_bend = [i32::MIN; MAX_NODES];
+    }
+
+    /// Parks / forwards one displaced plan box. RT-safe: queue pushes and
+    /// `mem::forget` only; the parking slot keeps one box between swaps.
+    fn recycle_plan(&mut self, plan: Box<ExecPlan>) {
+        // Retry the box parked on the previous swap first (room may be free).
+        if let Some(parked) = self.plan_parked.take()
+            && let Err(rtrb::PushError::Full(back)) = self.plan_trash.push(parked)
+        {
+            self.plan_parked = Some(back);
+        }
+        if let Err(rtrb::PushError::Full(back)) = self.plan_trash.push(plan) {
+            if self.plan_parked.is_none() {
+                self.plan_parked = Some(back);
+            } else {
+                // Both the queue and the park slot are full: the control
+                // thread has stopped draining. Leak the box (bounded, one per
+                // swap) rather than deallocate on the audio thread.
+                std::mem::forget(back);
+            }
+        }
     }
 
     /// Replaces one node's audio clip table (U6 D4). Returns the table that
@@ -1718,7 +1794,7 @@ impl GraphCompiler {
             AudioBuffer::new(2, compiler.block_size),
         );
 
-        graph.plan = compiler.compile().expect("master-only graph must compile");
+        graph.plan = Box::new(compiler.compile().expect("master-only graph must compile"));
         (compiler, graph)
     }
 
@@ -1771,9 +1847,11 @@ impl GraphCompiler {
 
         // The default topology is acyclic by construction; failure means a
         // startup-time bug, so panicking directly is acceptable.
-        graph.plan = compiler
-            .compile()
-            .expect("default graph topology must be acyclic");
+        graph.plan = Box::new(
+            compiler
+                .compile()
+                .expect("default graph topology must be acyclic"),
+        );
         (compiler, graph)
     }
 
@@ -2120,7 +2198,7 @@ impl GraphCompiler {
         let removed_count = removed.len().min(MAX_REMOVALS);
         removed_arr[..removed_count].copy_from_slice(&removed[..removed_count]);
         GraphUpdate::SetTopology {
-            plan,
+            plan: Box::new(plan),
             deployments: batch,
             deployment_count,
             removed: removed_arr,
@@ -3197,6 +3275,7 @@ mod tests {
     use crate::realtime::modulator::ModulatorProcessor;
     use crate::realtime::processor::Processor;
     use crate::realtime::sequencer::{RtCtrl, RtCtrlKind};
+    use crate::realtime::synth::SynthProcessor;
     use crate::realtime::voice::{RecycledNode, recycle_channel};
     use std::sync::Arc;
     use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
@@ -4708,23 +4787,57 @@ mod tests {
         assert_eq!(graph.plan.midi_targets[0][0], compiler.track_voice[0]);
     }
 
+    /// F-060 T2: the execution plan travels boxed, so a topology swap must
+    /// hand the displaced box back to the control thread — the graph never
+    /// frees it (RT rule 1). The engine drains `take_plan_trash` every poll.
+    #[test]
+    fn a_topology_swap_hands_the_old_plan_back() {
+        let (mut compiler, mut graph) = GraphCompiler::default_graph(SR, BLOCK);
+        let mut plan_trash = graph
+            .take_plan_trash()
+            .expect("a fresh graph owns the consumer end");
+        let (mut recycle_tx, _recycle_rx) = recycle_channel();
+        assert!(plan_trash.pop().is_err(), "nothing recycled before a swap");
+
+        let before = graph.plan.order_len;
+        let update = compiler
+            .add_node(9_000, NodeKind::Plain, Box::new(SynthProcessor::new(SR)))
+            .expect("node fits");
+        graph.apply_update(update, &mut recycle_tx);
+
+        assert_eq!(graph.plan.order_len, before + 1, "the new plan is live");
+        let recycled = plan_trash
+            .pop()
+            .expect("the displaced plan must be handed back for the control thread to drop");
+        assert_eq!(
+            recycled.order_len, before,
+            "the recycled box is the plan that was replaced"
+        );
+        drop(recycled); // control-thread deallocation
+        assert!(plan_trash.pop().is_err(), "exactly one plan was displaced");
+    }
+
     #[test]
     fn midi_fanout_is_capped_and_validated() {
         let (mut compiler, mut graph) = GraphCompiler::default_graph(SR, BLOCK);
         let (mut recycle_tx, _recycle_rx) = recycle_channel();
-        // 1 by default per track; adding 3 more reaches the cap of 4.
-        for t in 1..4usize {
-            let id = compiler
-                .track_voice_node_id(t)
-                .expect("instrument should exist");
+        // Track 0 already feeds its own instrument; fill the rest of the
+        // fan-out with fresh instrument nodes (the reference topology only
+        // builds a few tracks, the cap is 8 since F-060 T2).
+        for i in 0..(MAX_MIDI_FANOUT - 1) {
+            let id = 1_000 + i as u64;
+            let update = compiler
+                .add_node(id, NodeKind::Plain, Box::new(SynthProcessor::new(SR)))
+                .expect("graph has room for the fan-out targets");
+            graph.apply_update(update, &mut recycle_tx);
             let update = compiler
                 .connect_midi(0, id)
                 .expect("should succeed within the cap");
             graph.apply_update(update, &mut recycle_tx);
         }
         assert_eq!(graph.plan.midi_target_counts[0], MAX_MIDI_FANOUT as u8);
-        // The 5th is rejected: track 0 is at the cap, any valid target should
-        // trigger fan-out overflow.
+        // One past the cap is rejected: track 0 is full, any valid target
+        // should trigger fan-out overflow.
         let ch0 = compiler
             .track_channel_node_id(0)
             .expect("channel strip should exist");
@@ -4746,12 +4859,13 @@ mod tests {
             compiler.connect_midi(MAX_MIDI_TRACKS, ch0),
             Err(TopologyError::InvalidTrack)
         ));
-        // Duplicate connection idempotent.
-        let id1 = compiler
-            .track_voice_node_id(1)
+        // Duplicate connection idempotent — even at the cap (one of the
+        // existing targets is simply reconnected, not added).
+        let own = compiler
+            .track_voice_node_id(0)
             .expect("instrument should exist");
         let update = compiler
-            .connect_midi(0, id1)
+            .connect_midi(0, own)
             .expect("duplicate connection idempotent");
         graph.apply_update(update, &mut recycle_tx);
         assert_eq!(graph.plan.midi_target_counts[0], MAX_MIDI_FANOUT as u8);
@@ -6127,5 +6241,69 @@ mod tests {
         graph.clear_bakes();
         assert_eq!(graph.baked_note_len(), 0);
         assert_eq!(graph.baked_control_len(), 0);
+    }
+}
+
+/// F-060 D11: capacity has a memory budget. These are the ceilings the
+/// capacity feature promised; a change that blows one of them is a design
+/// change, not a refactor — see `.agents/spec/capacity-budget.md` §2.
+#[cfg(test)]
+mod budget {
+    use super::*;
+    use crate::realtime::automation::{RtAutomation, RtControlClip};
+    use crate::realtime::sequencer::ControlClipTable;
+    use crate::realtime::voice::STRUCTURE_QUEUE_CAPACITY;
+
+    const MIB: usize = 1 << 20;
+
+    /// The graph itself must stay small enough to move around: it is moved by
+    /// value through `BlockRunner::new` a couple of times before the stream
+    /// starts, and at 128 nodes an inline plan + slot array overflowed the
+    /// 1 MB main-thread stack in debug builds (F-060 T2).
+    #[test]
+    fn the_runtime_graph_stays_small() {
+        let graph = std::mem::size_of::<RtGraph>();
+        assert!(
+            graph <= 16 * 1024,
+            "RtGraph is {graph} bytes, budget 16 KiB"
+        );
+    }
+
+    /// The structure queue is preallocated once, and every slot is as large as
+    /// the biggest [`GraphUpdate`] variant. F-060 T2 boxed the plan; the audio
+    /// clip table is now the largest variant, so this stays a couple of MiB
+    /// rather than the ~12 MiB an inline plan would have cost at 128 nodes.
+    #[test]
+    fn structure_queue_stays_within_its_budget() {
+        let footprint = STRUCTURE_QUEUE_CAPACITY * std::mem::size_of::<GraphUpdate>();
+        assert!(
+            footprint <= 4 * MIB,
+            "structure queue is {footprint} bytes ({STRUCTURE_QUEUE_CAPACITY} x {}), budget 4 MiB",
+            std::mem::size_of::<GraphUpdate>()
+        );
+    }
+
+    /// The plan is bigger now that the graph holds 128 nodes; it is boxed, so
+    /// its size costs one allocation, not one per queue slot.
+    #[test]
+    fn the_exec_plan_stays_within_its_budget() {
+        let size = std::mem::size_of::<ExecPlan>();
+        assert!(size <= 64 * 1024, "ExecPlan is {size} bytes, budget 64 KiB");
+    }
+
+    /// F-060 D1/D3: control clips carry a heap anchor list, so a 128-clip
+    /// table is kilobytes — never the ~70 KiB a fixed 512-anchor array would
+    /// make it.
+    #[test]
+    fn control_clip_tables_stay_small() {
+        let clip = std::mem::size_of::<RtControlClip>();
+        assert!(clip <= 64, "RtControlClip is {clip} bytes, budget 64");
+        let table = std::mem::size_of::<ControlClipTable>();
+        assert!(
+            table <= 16 * 1024,
+            "ControlClipTable is {table} bytes, budget 16 KiB"
+        );
+        let curve = std::mem::size_of::<RtAutomation>();
+        assert!(curve <= 48, "RtAutomation is {curve} bytes, budget 48");
     }
 }

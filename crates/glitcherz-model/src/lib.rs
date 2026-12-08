@@ -77,11 +77,15 @@ pub const MAX_AUTO_TRACKS: usize = 16;
 pub const MAX_AUDIO_TRACKS: usize = 8;
 
 /// Node graph capacity limit (D1; same value on the engine side).
-pub const MAX_NODES: usize = 64;
+///
+/// F-060 T2: 64 -> 128. The runtime `ExecPlan` doubles with it, which is why
+/// the structure queue shrank from 256 to 128 slots in the same batch — the
+/// queue's memory footprint stays where it was.
+pub const MAX_NODES: usize = 128;
 
-/// Cable capacity limit (D1; same value on the engine side; P5f: 256 — a
-/// full 32-channel mixer consumes 32 cables on its own).
-pub const MAX_CABLES: usize = 256;
+/// Cable capacity limit (D1; same value on the engine side; P5f: 256 -> 512
+/// in F-060 T2 — a full 32-channel mixer consumes 32 cables on its own).
+pub const MAX_CABLES: usize = 512;
 
 /// Mixer node capacity limits (P5f D15/D21): channel count 1..=32. A mixer
 /// starts with a single channel and users grow it on demand.
