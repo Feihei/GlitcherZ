@@ -39,9 +39,15 @@ const CLOCK_PPQN: f64 = 24.0;
 const MAX_CLOCKS_PER_SEGMENT: usize = 64;
 
 /// How long [`MidiOutputHub::set_bindings`] waits for the worker to open /
-/// close ports before giving up. Opening a port is a driver call, not a
-/// network round trip.
-const BINDING_TIMEOUT: Duration = Duration::from_millis(250);
+/// close ports before giving up.
+///
+/// This is a guard against a wedged worker, not a per-frame budget: the call
+/// only runs when the routing changes, off the audio thread. The first
+/// `MidiOutput::new` on macOS starts `MIDIServer` (`MIDIClientCreate`) and can
+/// take well over a second on a cold or loaded machine, so a tight 250 ms
+/// budget failed the binding pass (and the CI test) instead of opening the
+/// port.
+const BINDING_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// One message the audio thread hands to the worker.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
