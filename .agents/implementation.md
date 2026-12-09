@@ -15,7 +15,7 @@
 - **录音与 headless I/O**：录音、导出、Preferences、CLI、MCP
 - **框架升级与 gotchas**：依赖版本契约、egui 升级、跨平台构建
 - **系列实施补记与交互打磨**：2026-11-11 自 plan.md 归位的系列记录、I 系列
-- **特性 ID 注册表**：`F-001`–`F-060`（新特性先登记再实现）
+- **特性 ID 注册表**：`F-001`–`F-061`（新特性先登记再实现）
 
 ## 特性 ID 注册表
 
@@ -83,6 +83,7 @@
 | F-058 | MIDI 输出（每轨端口 + 24 ppqn 时钟） | MODEL / ENGINE / UI | `midi-output.md` | ✅ |
 | F-059 | FLAC 导出（无损压缩容器 + 流式编码） | IO / UI | `flac-export.md` | M1–M3 ✅ |
 | F-060 | 容量预算（曲线锚点 / 小节 / pending offs / 节点与接线） | ENGINE / MODEL / EDIT / PATCH | `capacity-budget.md` | T1 / T2 ✅ |
+| F-061 | clip 窗口跟随的软上限（内容自由写入 + 邻居上限 + `midi.notes_paste`） | EDIT / PROJ / UI | `clip-window-cap.md` | M1–M3 ✅ |
 
 > 无独立 spec 的历史条目（transport / 文件管理 U2 / U10 / U14 / I 系列 / B2 / W3a–c 等）保留字母别名，不做回溯编号；新特性一律先写 spec 再领号。
 
@@ -2009,3 +2010,18 @@ plan.md 此后只保留未完成项与活跃系列；下列系列的实施记录
 - **实测**：`ExecPlan` 48 064 → **48 432 B**（+368：三条轨路由表各 +32 B、8 路扇出表 +256 B、计数 +16 B），预算断言从 64 KiB 收紧到 56 KiB；`GraphUpdate` 仍 7 176 B（plan 已装箱）；`GraphLevels` 140 B；`Sequencer` 50 040 B（`Box` 内，clip 表升到 32 轨 ≈ +112 KB 堆）。
 - **测试**：`midi_track_validation_rejects_overflow`（32 通过 / 33 拒绝）、`the_last_midi_track_is_scheduled`（第 32 轨的音符真的被调度，挡住「某处还写着 16」）、`bake_tables_upsert_clear_and_share_a_source` 增 `1 << 31` 掩码断言、编译期掩码位宽断言。
 - **门禁**：`cargo fmt --all` / `cargo clippy --workspace --all-targets -D warnings` 干净；`cargo test --workspace` = 1550 passed / 0 failed（沙箱外）。
+
+#### clip 窗口跟随的软上限 M1–M3（F-061，2026-12-09 交付）
+
+- **判决来源**：用户实测 tile 出四份共享 data 的 1 bar clip，把内容复制到第 2 小节时「挪不动」，手画音符却能越界。探针（临时 crate）复现出六个根因，spec `clip-window-cap.md` D1–D10 逐条收敛。
+- **四套右界 → 一套**：`loop_ticks` 过去一值兼五职（拖动上限 / 缩放上限 / 绘制裁剪 / 网格地板 / 播放头相位），且 `max(data.length, 窗口末端)` 自指成棘轮。现在右界只剩两个概念——**内容**（`data.length_ticks`）与**窗口**（`span_ticks`），拖动、绘制、缩放一律不受窗口夹；`loop_ticks` 在卷帘里彻底删除，网格与播放头改用 `visible_end`。被 `loop_ticks` 剔除却仍能被 `note_at` 命中的"隐形可选音符"随之消失。
+- **窗口增长有软上限**：`grow_midi_data_to_notes` 先按小节向上取整算出 `next_span`，**只在增长方向**且同轨右侧存在邻居时夹到 `next_clip_start - clip.start + source_offset`。显式动作（`T` 拖边、`clip.fit_window`）不过这道闸，刻意重叠照旧。「已经是重叠窗口」不会被回头缩回——cap 只夹增长，不夹现状。
+- **增长不再 COW**：旧的 COW 发生在写入**之后**，共享 data 先被写脏再克隆引用，tile 的"改一处全变"在第一次向右生长时静默失效。现在原地改 `length_ticks`（`max(1, content_end)`），共享引用数不变。
+- **`window_follow` 复活**：这个字段此前全仓只写不读，所以"手动裁剪后不再跟随"从未生效。现在 `grow_*` 在 `!window_follow` 时直接返回；`clip.fit_window` 右缘取**全 data** 的末 note-off（可越过窗口恢复被裁/被 cap 的尾巴），左缘仍取窗口内首个 note-on（不悄悄 un-trim 头部），并在末尾把 `window_follow` 重新置真——`F` 因此既是"贴合内容"也是"重新开启跟随"。
+- **共享 data 只长内容，不动他人窗口**：其余 clip 按原界裁剪。批量联动容易把整段编排推开，用户明确否决。
+- **粘贴走命令**：`Ctrl+V` 此前绕过命令层直接改文档，越界音符不发声也不推引擎。新增 `midi.notes_paste`（`{track, clip, notes}` → `{pasted, indices}`），`paste_roll_notes` 改 `execute`，一步 undo、选区回填、`sync_midi_data_of` 推引擎。命令总数 27 → 28（`mcp/tools.rs` 与 `mcp_cli.rs` 两处断言）。
+- **卷帘看得见窗口**：音符不再按窗口剔除，窗口外画成 alpha 70；加上浅蓝 veil + 两条竖线标出窗口带，ghost clip 各按自身窗口调透明度。这样"内容比窗口长"第一次是可见的——cap 生效后锯齿只会出现在真正被切的那一份上。
+- **时间轴看得见重叠**：同轨两 clip 区间相交画琥珀斜纹带（先收集 `blocks`，所有块画完再两两求交）。重叠本来就允许且两段都发声，之前只是被后者盖住。
+- **曲线跟随同规则**：`curve_upsert` 用 `next_curve_clip_start` 算 cap 传给 `curve_growth`（同样只夹增长）。
+- **测试改写**：`fit_window` 断言 follow 复位、`note_add` 断言 refs 不变而 length 增长、`clamped_move` 只夹 tick 0 与音高、模态缩放不再受窗口限制、`notes_paste` 追加并回索引、`a_trimmed_window_does_not_follow_a_write`；`roll_state_machine` 两条旧"撞墙"测试改判「越界写入落在指针处」。
+- **门禁**：`cargo fmt` / `cargo clippy --workspace --all-targets -D warnings` 干净；`cargo test --workspace` 全绿（model 226 / command 366 / ui 42 等）。

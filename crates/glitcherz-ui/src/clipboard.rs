@@ -186,25 +186,6 @@ pub(crate) fn pasted_notes(copy: &NotesCopy, anchor: i64) -> Vec<Note> {
         .collect()
 }
 
-/// First-match index assignment: `targets` are value-equal copies appended to
-/// `notes`, so each target claims one still-unclaimed slot. Mirrors the
-/// command layer's `locate` (the paste must reselect what it just wrote).
-pub(crate) fn locate_notes(notes: &[Note], targets: &[Note]) -> Vec<usize> {
-    let mut claimed = vec![false; notes.len()];
-    let mut found = Vec::with_capacity(targets.len());
-    for want in targets {
-        if let Some((at, _)) = notes
-            .iter()
-            .enumerate()
-            .find(|(at, note)| !claimed[*at] && *note == want)
-        {
-            claimed[at] = true;
-            found.push(at);
-        }
-    }
-    found
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -247,21 +228,6 @@ mod tests {
         let pasted = pasted_notes(&copy, -120);
         assert_eq!(pasted[0].start, 0);
         assert_eq!(pasted[1].start, 120);
-    }
-
-    #[test]
-    fn locations_use_first_match_assignment_like_the_command_layer() {
-        let original = note(0, 60);
-        let copy = vec![original, note(240, 62)];
-        let mut all = copy.clone();
-        all.extend(pasted_notes(&notes_copy(copy.clone()), 0));
-        all.sort_by_key(|n| (n.start, n.note, n.channel, n.length, n.velocity));
-        let found = locate_notes(&all, &pasted_notes(&notes_copy(copy), 0));
-        assert_eq!(
-            found,
-            [0, 2],
-            "identical value pairs claim the first free slot"
-        );
     }
 
     fn node(id: u64, gain: f32) -> NodeDoc {

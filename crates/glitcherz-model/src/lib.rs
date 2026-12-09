@@ -6925,6 +6925,32 @@ impl Project {
             .count()
     }
 
+    /// Absolute tick where the next MIDI clip to the right on `track` starts
+    /// (F-061 D2) — the structural ceiling a window may grow to.
+    ///
+    /// Strictly greater than this clip's start, so stacked clips (and the clip
+    /// itself) never block; `None` means the lane is free to the right.
+    pub fn next_midi_clip_start(&self, track: usize, clip: usize) -> Option<u32> {
+        let clips = &self.midi_tracks.get(track)?.clips;
+        let this = clips.get(clip)?.start_ticks;
+        clips
+            .iter()
+            .map(|c| c.start_ticks)
+            .filter(|start| *start > this)
+            .min()
+    }
+
+    /// [`Project::next_midi_clip_start`] for a control clip.
+    pub fn next_curve_clip_start(&self, track: usize, clip: usize) -> Option<u32> {
+        let clips = &self.control_tracks.get(track)?.clips;
+        let this = clips.get(clip)?.start_ticks;
+        clips
+            .iter()
+            .map(|c| c.start_ticks)
+            .filter(|start| *start > this)
+            .min()
+    }
+
     /// How many control clips reference `data`.
     pub fn curve_data_refs(&self, data: u32) -> usize {
         self.control_tracks

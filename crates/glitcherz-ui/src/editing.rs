@@ -736,6 +736,10 @@ impl GlitcherZApp {
     /// F-040: paste the clipboard's notes at the playhead (spec §4.2). The
     /// playhead is converted to clip-local ticks; the earliest pasted note
     /// lands there and the rest keep their relative offsets. One undo step.
+    ///
+    /// F-061 D8: routed through `midi.notes_paste` — a direct write skipped the
+    /// write-time growth (notes past `length_ticks` were silent) and the engine
+    /// push, so the paste only became audible after some unrelated edit.
     pub(crate) fn paste_roll_notes(&mut self, track: usize, clip: usize) {
         let copy = match self.clipboard.as_ref() {
             Some(clipboard::Clipboard::Notes(copy)) => copy.clone(),
@@ -759,20 +763,44 @@ impl GlitcherZApp {
             return;
         };
         let anchor = self.engine.musical_ticks() as i64 - i64::from(clip_start);
-        let pasted = clipboard::pasted_notes(&copy, anchor.max(0));
-        let before = self.begin_edit();
-        let indices = {
-            let Some(data) = self.project_mut().midi_clip_data_mut(track, clip) else {
-                return;
-            };
-            data.notes_mut().extend(pasted.iter().copied());
-            data.sort();
-            clipboard::locate_notes(data.notes(), &pasted)
-        };
-        self.commit_edit("Paste Notes", before);
-        let count = indices.len();
-        self.roll_state.selection = indices;
-        self.set_message(format!("Pasted {count} note(s) at the playhead"));
+        let notes: Vec<serde_json::Value> = clipboard::pasted_notes(&copy, anchor.max(0))
+            .iter()
+            .map(|note| {
+                serde_json::json!({
+                    "start_ticks": note.start,
+                    "length_ticks": note.length,
+                    "note": note.note,
+                    "velocity": note.velocity,
+                    "channel": note.channel,
+                })
+            })
+            .collect();
+        if notes.is_empty() {
+            self.set_message("Paste: the clipboard holds no notes".to_string());
+            return;
+        }
+        let count = notes.len();
+        let params = serde_json::json!({ "track": track, "clip": clip, "notes": notes });
+        match self.execute("midi.notes_paste", &params) {
+            Ok(value) => {
+                let indices: Vec<usize> = value
+                    .get("indices")
+                    .and_then(serde_json::Value::as_array)
+                    .map(|list| {
+                        list.iter()
+                            .filter_map(serde_json::Value::as_u64)
+                            .map(|index| index as usize)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                self.roll_state.selection = indices;
+                // The paste may have grown the content and the window: push the
+                // new note list so it plays without waiting for another edit.
+                self.sync_midi_data_of(track, clip);
+                self.set_message(format!("Pasted {count} note(s) at the playhead"));
+            }
+            Err(error) => self.set_message(format!("Paste failed: {error}")),
+        }
     }
 
     /// Runs a piano-roll edit as a command (M1.4: no direct document mutation).

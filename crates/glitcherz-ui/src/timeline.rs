@@ -3798,6 +3798,9 @@ fn lane_row<T: Placement>(
     let track = row.track();
 
     // Clip blocks.
+    // F-061 D9: (start, end, rect) per visible block, so the overlap marks can
+    // be drawn after every block has painted its body.
+    let mut blocks: Vec<(u32, u32, Rect)> = Vec::new();
     for (index, clip) in clips.iter().enumerate() {
         let x0 = lane.left() + clip.start() as f32 * px_per_tick;
         let x1 = lane.left() + (clip.start() + clip.span(sec_per_tick)) as f32 * px_per_tick;
@@ -3820,6 +3823,7 @@ fn lane_row<T: Placement>(
         if rect.right() < lane.left() || rect.left() > lane.right() || rect.width() < 2.0 {
             continue;
         }
+        blocks.push((clip.start(), clip.start() + clip.span(sec_per_tick), rect));
         // Modal convention (M4a.5): originals dim while the ghost is
         // live, so the preview stays visible where they overlap.
         let selected = state.selection.contains(&ClipSel {
@@ -4017,6 +4021,30 @@ fn lane_row<T: Placement>(
                 FontId::proportional(9.0),
                 Color32::from_rgb(210, 160, 90),
             );
+        }
+    }
+
+    // F-061 D9: two clips covering the same bars both play, and the later one
+    // painted over the earlier one's extension — the overlap was invisible.
+    // A deliberate tail into the next bar is a real use case (and the neighbour
+    // cap makes accidental ones impossible), so mark every intersection
+    // instead of forbidding it.
+    for (i, a) in blocks.iter().enumerate() {
+        for b in &blocks[i + 1..] {
+            let (lo, hi) = (a.0.max(b.0), a.1.min(b.1));
+            if hi <= lo {
+                continue;
+            }
+            let x0 = lane.left() + lo as f32 * px_per_tick;
+            let x1 = lane.left() + hi as f32 * px_per_tick;
+            let band = Rect::from_min_max(
+                pos2(x0, lane.top() + 2.0),
+                pos2(x1.max(x0 + 2.0), lane.bottom() - 2.0),
+            );
+            painter.rect_filled(band, 0.0, Color32::from_rgba_unmultiplied(230, 170, 70, 40));
+            let stroke = Stroke::new(1.0, Color32::from_rgba_unmultiplied(240, 190, 90, 150));
+            painter.line_segment([band.left_top(), band.right_bottom()], stroke);
+            painter.line_segment([band.left_bottom(), band.right_top()], stroke);
         }
     }
 

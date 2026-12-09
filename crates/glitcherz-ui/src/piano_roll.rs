@@ -731,7 +731,6 @@ enum ModalKind {
         /// Pointer distance to the pivot at arm time (ticks, ≥ 1), so the
         /// live factor starts at 1.
         grab_dist: f32,
-        max_k: f32,
     },
     /// Trim the selection bbox edge.
     Stretch { edge: StretchEdge, lo: i64, hi: i64 },
@@ -781,7 +780,6 @@ impl Modal {
         pointer_tick: f32,
         pointer_note: u8,
         snap: Snap,
-        loop_ticks: i64,
     ) -> ModalFrame {
         match self.kind {
             ModalKind::Move { axis } => {
@@ -795,7 +793,7 @@ impl Modal {
                     None => (want_start, want_note),
                 };
                 let (delta_start, delta_note) =
-                    clamped_move_deltas(data, selection, want_start, want_note, loop_ticks);
+                    clamped_move_deltas(data, selection, want_start, want_note);
                 ModalFrame {
                     delta_start,
                     delta_note,
@@ -807,12 +805,12 @@ impl Modal {
             ModalKind::Scale {
                 pivot_tick,
                 grab_dist,
-                max_k,
             } => {
                 // Unsnapped on purpose — scale is continuous, and the spec
-                // forbids grid snapping for it.
+                // forbids grid snapping for it. F-061: no upper cap either;
+                // growing the selection past the window is a content edit.
                 let dist = (pointer_tick - pivot_tick as f32).abs();
-                let scale_k = (dist / grab_dist).clamp(MIN_SCALE_K, max_k);
+                let scale_k = (dist / grab_dist).max(MIN_SCALE_K);
                 ModalFrame {
                     delta_start: 0,
                     delta_note: 0,
@@ -845,7 +843,6 @@ impl Modal {
         data: &MidiData,
         selection: &[usize],
         frame: ModalFrame,
-        loop_ticks: i64,
     ) -> Option<RollIntent> {
         match self.kind {
             ModalKind::Move { .. } if frame.delta_start != 0 || frame.delta_note != 0 => {
@@ -854,7 +851,6 @@ impl Modal {
                     selection,
                     frame.delta_start,
                     frame.delta_note,
-                    loop_ticks,
                     Some(self.gesture),
                 ))
             }
@@ -1236,14 +1232,7 @@ impl RollState {
     ///
     /// Every refusal is *visible*: an empty selection or an empty bbox writes
     /// a status message instead of arming nothing silently.
-    fn arm_tool(
-        &mut self,
-        arm: RollArm,
-        data: &MidiData,
-        grab_tick: f32,
-        grab_note: u8,
-        loop_ticks: i64,
-    ) {
+    fn arm_tool(&mut self, arm: RollArm, data: &MidiData, grab_tick: f32, grab_note: u8) {
         match arm {
             RollArm::Knife => {
                 self.knife_armed = true;
@@ -1273,7 +1262,6 @@ impl RollState {
                 // the notes' relative layout intact (nothing sits left of it).
                 pivot_tick: lo,
                 grab_dist: (grab_tick - lo as f32).abs().max(1.0),
-                max_k: scale_max_k(lo, hi, loop_ticks),
             },
             _ => ModalKind::Stretch {
                 edge: StretchEdge::End,
@@ -1608,20 +1596,9 @@ pub fn show(
     } else {
         data_opt.unwrap_or(&fallback)
     };
-    // F-041 M10: the roll edits the **window**, not the content length. A T
-    // stretch may extend the window past `length_ticks`; that tail must be
-    // writable (the command layer grows the data on the first write).
-    // F-041 M10.2: the editable end is a data tick and covers the whole
-    // content plus the whole window (whose start may be negative).
-    // F-041 M10.6: the roll edits the whole data. The window no longer grows on
-    // write; content outside it stays visible/editable until the user trims.
-    let window_end = clip
-        .source_offset
-        .saturating_add(i64::from(clip.span_ticks));
-    let loop_ticks = i64::from(data.length_ticks)
-        .max(window_end)
-        .max(i64::from(TICKS_PER_STEP))
-        .max(1);
+    // F-061 D1: the roll edits the **content**. The window (drawn as a band
+    // below) only says what this clip plays; content outside it stays visible
+    // and editable, and the command layer decides how far the window follows.
     // The playhead stays inside the first content period.
     let content_len = i64::from(data.length_ticks.max(1));
     // Aud series: the whole clip block (tiled repeats included) — the ruler's
@@ -2427,32 +2404,13 @@ pub fn show(
             .clamp(0.0, 127.0) as u8
     };
     let hit_note = |pos: egui::Pos2| geom.note_at(data, pos);
-    // D2: the view may scroll past the focus clip (to show a ghost), but
-    // editing a ghost region is still a no-op — a click there must not
-    // conjure a note clamped to tick 0.
-    // F-041 M10.2: a negative `source_offset` lets the first write land in
-    // the leading blank.
-    // F-041 M10.9: the editable right edge is the visible area, not the
-    // window — drawing past the clip's right edge grows the window to the
-    // note (the command layer rounds the span up to a bar, M10.8). But the
-    // blank must be *blank*: a ghost clip's body stays off-limits (writing
-    // there would grow this window over the neighbour), so the range stops
-    // at the nearest ghost to the right, in focus data ticks (M10.10).
+    // F-061 D1: the content is free to grow — the window and the neighbouring
+    // clips are no longer write limits. Editing stops only at the data start
+    // (a negative `source_offset` opens a leading blank, M10.2) and at the
+    // visible edge of the canvas.
     let edit_start = clip.source_offset.min(0) as f32;
     let visible_end = geom.local_at(rect.right()) + 1.0;
-    let ghost_floor = subject
-        .context()
-        .iter()
-        .filter_map(|ctx| {
-            track_clip(tracks, midi_data, *ctx).map(|(ghost, _)| {
-                i64::from(ghost.start_ticks) - i64::from(clip.start_ticks) + clip.source_offset
-            })
-        })
-        .filter(|left| *left as f32 > edit_start)
-        .min()
-        .map_or(visible_end, |left| left as f32);
-    let edit_end = visible_end.min(ghost_floor);
-    let over_focus = |pos: egui::Pos2| (edit_start..edit_end).contains(&geom.local_at(pos.x));
+    let over_focus = |pos: egui::Pos2| (edit_start..visible_end).contains(&geom.local_at(pos.x));
     let modifiers = ui.ctx().input(|i| i.modifiers);
     let snap = if crate::mod_keys::mod1(modifiers) {
         Snap::OFF
@@ -2475,7 +2433,6 @@ pub fn show(
             pointer_tick(pos),
             pointer_note(pos),
             snap,
-            loop_ticks,
         )
     });
 
@@ -2596,11 +2553,10 @@ pub fn show(
             .get(index + 1)
             .map_or(i64::MAX, |next| i64::from(next.tick) - origin_tick);
         let from = seg_start_rel.max(0);
-        // F-041 M10.9: the grid covers the visible area too — drawing past
-        // the window lands on grid lines, not in the void. The loop stays
-        // the floor.
+        // F-061 D1: the grid covers the whole visible area — content may be
+        // written anywhere the canvas reaches, so the grid must reach there too.
         let visible_end = geom.local_at(rect.right()) as i64 + grid;
-        let to = seg_end_rel.min(loop_ticks.max(visible_end));
+        let to = seg_end_rel.min(visible_end);
         if to <= from {
             continue;
         }
@@ -2637,23 +2593,27 @@ pub fn show(
             continue;
         };
         let ghost_geom = geom.at_origin(i64::from(ghost_clip.start_ticks));
-        let ghost_loop = i64::from(
-            ghost_data
-                .map_or(TICKS_PER_BAR, |data| data.length_ticks)
-                .max(TICKS_PER_STEP),
-        )
-        .max(1);
+        let ghost_start = ghost_clip.source_offset;
+        let ghost_end = ghost_clip.source_offset + i64::from(ghost_clip.span_ticks);
         for note in ghost_data.map_or(&[][..], |data| data.notes()) {
-            // Past a shortened span: kept in the data, never drawn (same rule
-            // as the focus clip).
-            if note.start >= ghost_loop {
-                continue;
-            }
             let note_i = i32::from(note.note);
             if !(min_note..=top_note).contains(&note_i) {
                 continue;
             }
-            painter.rect_filled(ghost_geom.note_rect(note), 2.0, GHOST_NOTE);
+            // Same window rule as the focus clip (F-061 D7): outside content
+            // stays visible, just fainter.
+            let in_window = note.end() > ghost_start && note.start < ghost_end;
+            let color = if in_window {
+                GHOST_NOTE
+            } else {
+                egui::Color32::from_rgba_unmultiplied(
+                    GHOST_NOTE.r(),
+                    GHOST_NOTE.g(),
+                    GHOST_NOTE.b(),
+                    GHOST_NOTE.a() / 3,
+                )
+            };
+            painter.rect_filled(ghost_geom.note_rect(note), 2.0, color);
         }
     }
 
@@ -2661,16 +2621,39 @@ pub fn show(
     // During a non-identity modal the selected originals are faded out so the
     // ghost on top stays readable where the two overlap (Blender convention:
     // origin dimmed, transform preview solid).
+    //
+    // F-061 D7: the window is drawn as a band and the content outside it is
+    // **dimmed, not hidden** — the data is the pattern, the window is what this
+    // clip plays. Hiding it (the old `loop_ticks` cull) made pasted notes
+    // vanish from both the roll and playback with nothing to explain it.
+    let window_start = clip.source_offset;
+    let window_end = clip.source_offset + i64::from(clip.span_ticks);
+    let window_x0 = geom.x_of(window_start as f32).max(rect.left());
+    let window_x1 = geom.x_of(window_end as f32).min(rect.right());
+    if window_x1 > window_x0 {
+        let band = egui::Rect::from_min_max(
+            egui::pos2(window_x0, rect.top()),
+            egui::pos2(window_x1, rect.bottom()),
+        );
+        painter.rect_filled(
+            band,
+            0.0,
+            egui::Color32::from_rgba_unmultiplied(120, 190, 255, 10),
+        );
+        for x in [window_x0, window_x1] {
+            painter.line_segment(
+                [egui::pos2(x, rect.top()), egui::pos2(x, rect.bottom())],
+                egui::Stroke::new(1.0, egui::Color32::from_rgb(96, 140, 190)),
+            );
+        }
+    }
     let modal_active = modal_frame.as_ref().is_some_and(|f| !f.is_identity());
     for (index, note) in data.notes().iter().enumerate() {
-        // Notes past a shortened span stay in the data but are never drawn.
-        if note.start >= loop_ticks {
-            continue;
-        }
         let note_i = i32::from(note.note);
         if !(min_note..=top_note).contains(&note_i) {
             continue;
         }
+        let in_window = note.end() > window_start && note.start < window_end;
         let selected = state.selection.contains(&index);
         let dragging = state.drag.is_some() && selected;
         let base = if dragging {
@@ -2688,6 +2671,8 @@ pub fn show(
         );
         let fill = if modal_active && selected {
             egui::Color32::from_rgba_unmultiplied(fill.r(), fill.g(), fill.b(), 60)
+        } else if !in_window {
+            egui::Color32::from_rgba_unmultiplied(fill.r(), fill.g(), fill.b(), 70)
         } else {
             fill
         };
@@ -2837,7 +2822,7 @@ pub fn show(
         match ui.ctx().input(|i| i.pointer.hover_pos()) {
             Some(pos) if rect.contains(pos) => {
                 state.pending_arm = None;
-                state.arm_tool(arm, data, pointer_tick(pos), pointer_note(pos), loop_ticks);
+                state.arm_tool(arm, data, pointer_tick(pos), pointer_note(pos));
             }
             _ if ui.ctx().input(|i| i.pointer.primary_pressed()) => state.pending_arm = None,
             _ => {}
@@ -3009,13 +2994,7 @@ pub fn show(
                     RollArm::Knife
                 };
                 state.pending_arm = None;
-                state.arm_tool(
-                    arm,
-                    data,
-                    pointer_tick(arm_pos),
-                    pointer_note(arm_pos),
-                    loop_ticks,
-                );
+                state.arm_tool(arm, data, pointer_tick(arm_pos), pointer_note(arm_pos));
             } else if keys.delete && !state.selection.is_empty() {
                 intent = Some(RollIntent::DeleteNotes {
                     indices: state.selection.clone(),
@@ -3102,9 +3081,8 @@ pub fn show(
                     pointer_tick(pos),
                     pointer_note(pos),
                     snap,
-                    loop_ticks,
                 );
-                intent = modal.finalize(data, &state.selection, frame, loop_ticks);
+                intent = modal.finalize(data, &state.selection, frame);
             } else if state.knife_armed {
                 let tick = pointer_tick(pos).round() as i64;
                 let cuts: Vec<(usize, i64)> = data
@@ -3204,14 +3182,7 @@ pub fn show(
             0
         };
         if (delta_note != 0 || delta_start != 0) && !state.selection.is_empty() {
-            intent = Some(clamped_move(
-                data,
-                &state.selection,
-                0,
-                delta_note,
-                loop_ticks,
-                None,
-            ));
+            intent = Some(clamped_move(data, &state.selection, 0, delta_note, None));
         }
     }
 
@@ -3455,7 +3426,6 @@ pub fn show(
                                 delta_note
                                     .clamp(i16::from(i8::MIN) as i64, i16::from(i8::MAX) as i64)
                                     as i8,
-                                loop_ticks,
                                 Some(drag.gesture),
                             );
                             // Accumulate what was *actually* applied (the
@@ -3656,9 +3626,8 @@ pub fn show(
                 pointer_tick(pos),
                 pointer_note(pos),
                 snap,
-                loop_ticks,
             );
-            intent = modal.finalize(data, &state.selection, frame, loop_ticks);
+            intent = modal.finalize(data, &state.selection, frame);
         }
         if rmb {
             state.modal = None;
@@ -4240,18 +4209,6 @@ fn selection_bbox(data: &MidiData, selection: &[usize]) -> Option<(i64, i64)> {
     (lo <= hi).then_some((lo, hi))
 }
 
-/// Largest scale factor that keeps the scaled bbox inside the loop (the
-/// pivot is the bbox *start*; nothing sits left of it, so there is no
-/// left-side ceiling — the command's per-note clamps are all the floor the
-/// gesture needs).
-fn scale_max_k(lo: i64, hi: i64, loop_ticks: i64) -> f32 {
-    if hi > lo {
-        (loop_ticks - lo) as f32 / (hi - lo) as f32
-    } else {
-        f32::INFINITY
-    }
-}
-
 /// The ghost of a note under one modal frame: the geometry the preview
 /// draws (and the confirming click applies). Mirrors the command's per-note
 /// clamps so the preview never promises more than the document will do.
@@ -4292,16 +4249,10 @@ fn clamped_move(
     indices: &[usize],
     raw_start_delta: i64,
     raw_note_delta: i8,
-    loop_ticks: i64,
     gesture: Option<u64>,
 ) -> RollIntent {
-    let (delta_start, delta_note) = clamped_move_deltas(
-        data,
-        indices,
-        raw_start_delta,
-        i64::from(raw_note_delta),
-        loop_ticks,
-    );
+    let (delta_start, delta_note) =
+        clamped_move_deltas(data, indices, raw_start_delta, i64::from(raw_note_delta));
     RollIntent::MoveNotes {
         indices: indices.to_vec(),
         delta_start,
@@ -4313,12 +4264,18 @@ fn clamped_move(
 /// The clamp half of [`clamped_move`], shared with the modal preview (a
 /// ghost must never promise a position the confirming intent would clamp
 /// away).
+///
+/// Only the two *unsatisfiable* limits survive: a note cannot start before
+/// tick 0, and pitch stays inside 0..=127. F-061 removed the right-hand cap
+/// that used to stop the selection at `loop_ticks`: the content is free to
+/// grow, so the window (and the next clip) no longer bound an edit. The old
+/// cap is what made a drag stop dead at the current content end while Draw
+/// could keep writing past it.
 fn clamped_move_deltas(
     data: &MidiData,
     indices: &[usize],
     raw_start_delta: i64,
     raw_note_delta: i64,
-    loop_ticks: i64,
 ) -> (i64, i8) {
     let notes = data.notes();
     let mut delta_start = raw_start_delta;
@@ -4331,20 +4288,6 @@ fn clamped_move_deltas(
             } else {
                 delta_note = delta_note.min(i64::from(127 - note.note));
             }
-        }
-    }
-    // A clip-relative move cannot push a note past the loop either — tail
-    // included. The old cap was `loop_ticks - 1` (start only), which let a
-    // note hang up to its own length outside the clip: the clip table then
-    // schedules it past the clip end and the roll draws it half-clipped, so
-    // the state after the drag is one no undo/redo round-trip can present
-    // back — it reads as "Ctrl+Z does nothing". A note already longer than
-    // the loop keeps its position (room clamped at 0) instead of being
-    // shoved left by a rightward drag.
-    for index in indices {
-        if let Some(note) = notes.get(*index) {
-            let room = (loop_ticks - note.length - note.start).max(0);
-            delta_start = delta_start.min(room);
         }
     }
     (
@@ -4477,7 +4420,7 @@ mod tests {
         ROLL_HEIGHT, ROW_HEIGHT, RollArm, RollGeom, RollIntent, RollMode, RollState, RollSubject,
         STRUM_DIVISIONS, StretchEdge, ViewWindow, clamped_move, default_strum_options, draw_end,
         draw_length_label, edge_zone, effective_scale, is_black_key, key_at, knife_crossing,
-        modal_ghost, playhead_local, scale_max_k, selection_bbox, strum_division_label, trim_start,
+        modal_ghost, playhead_local, selection_bbox, strum_division_label, trim_start,
         unfreeze_scale, velocity_bar_rect, velocity_target, zoom_scroll_anchor,
         zoom_top_note_anchor,
     };
@@ -4602,48 +4545,36 @@ mod tests {
     }
 
     #[test]
-    fn clamped_move_keeps_notes_inside_the_clip_and_pitch_range() {
+    fn clamped_move_stops_only_at_tick_zero_and_the_pitch_range() {
         let data = data_with(vec![
             note(0, 240, 0),
             note(480, 240, 127),
             note(240, 240, 60),
         ]);
-        let loop_ticks = 960;
 
         // Dragging everything left cannot pull the first note below 0...
-        let intent = clamped_move(&data, &[0, 1, 2], -480, 0, loop_ticks, None);
+        let intent = clamped_move(&data, &[0, 1, 2], -480, 0, None);
         let RollIntent::MoveNotes { delta_start, .. } = intent else {
             panic!("expected a move");
         };
         assert_eq!(delta_start, 0, "the note at 0 blocks the whole move");
 
-        // ...or right past the loop end. The cap is the note's **tail**, not
-        // its start: every note stays fully inside the clip.
-        let intent = clamped_move(&data, &[0, 1, 2], 480, 0, loop_ticks, None);
+        // ...but F-061 removed the right-hand cap: a move past the old
+        // `loop_ticks` is a content edit, and the window follows (capped by a
+        // neighbour, not by the content).
+        let intent = clamped_move(&data, &[0, 1, 2], 480, 0, None);
         let RollIntent::MoveNotes { delta_start, .. } = intent else {
             panic!("expected a move");
         };
-        assert_eq!(
-            delta_start,
-            960 - 240 - 480,
-            "limited by the latest note's tail"
-        );
-        for note in data.notes() {
-            assert!(
-                note.start + delta_start + note.length <= loop_ticks,
-                "note at {} (len {}) ends outside the clip after the move",
-                note.start,
-                note.length
-            );
-        }
+        assert_eq!(delta_start, 480, "no right-hand clamp survives");
 
         // Pitch: the 0-note blocks downward, the 127-note blocks upward.
-        let intent = clamped_move(&data, &[0, 1, 2], 0, -5, loop_ticks, None);
+        let intent = clamped_move(&data, &[0, 1, 2], 0, -5, None);
         let RollIntent::MoveNotes { delta_note, .. } = intent else {
             panic!("expected a move");
         };
         assert_eq!(delta_note, 0);
-        let intent = clamped_move(&data, &[0, 1, 2], 0, 5, loop_ticks, None);
+        let intent = clamped_move(&data, &[0, 1, 2], 0, 5, None);
         let RollIntent::MoveNotes { delta_note, .. } = intent else {
             panic!("expected a move");
         };
@@ -5157,7 +5088,6 @@ mod tests {
                 kind: ModalKind::Scale {
                     pivot_tick: 0,
                     grab_dist: 1.0,
-                    max_k: 1.0
                 },
                 ..move_modal(0.0, 60)
             }
@@ -5247,11 +5177,9 @@ mod tests {
         let modal = move_modal(240.0, 60);
 
         // The pointer walked one grid cell right and four semitones up.
-        let frame = modal.frame(&data, &[0], 480.0, 64, Snap::on(240), 3840);
+        let frame = modal.frame(&data, &[0], 480.0, 64, Snap::on(240));
         assert_eq!((frame.delta_start, frame.delta_note), (240, 4));
-        let intent = modal
-            .finalize(&data, &[0], frame, 3840)
-            .expect("a real move");
+        let intent = modal.finalize(&data, &[0], frame).expect("a real move");
         assert!(matches!(
             intent,
             RollIntent::MoveNotes {
@@ -5264,16 +5192,15 @@ mod tests {
 
         // A pointer parked on the grab point confirms nothing: a no-op
         // must not spend an undo step.
-        let frame = modal.frame(&data, &[0], 240.0, 60, Snap::on(240), 3840);
-        assert_eq!(modal.finalize(&data, &[0], frame, 3840), None);
+        let frame = modal.frame(&data, &[0], 240.0, 60, Snap::on(240));
+        assert_eq!(modal.finalize(&data, &[0], frame), None);
 
-        // The move clamps against the loop end (snap(4000) = 4080 → a
-        // want of 3840 ticks, clamped so the 240-tick note's **tail** lands
-        // on the clip end: 3840 - 240 = 3600).
-        let frame = modal.frame(&data, &[0], 4000.0, 60, Snap::on(240), 3840);
-        let intent = modal.finalize(&data, &[0], frame, 3840).expect("clamps");
+        // F-061: no right-hand clamp — a pointer far past the old loop end
+        // confirms the full move (snap(4000) = 4080 → 3840 ticks).
+        let frame = modal.frame(&data, &[0], 4000.0, 60, Snap::on(240));
+        let intent = modal.finalize(&data, &[0], frame).expect("no clamp");
         match intent {
-            RollIntent::MoveNotes { delta_start, .. } => assert_eq!(delta_start, 3600),
+            RollIntent::MoveNotes { delta_start, .. } => assert_eq!(delta_start, 3840),
             other => panic!("expected a move, got {other:?}"),
         }
     }
@@ -5289,17 +5216,14 @@ mod tests {
             kind: ModalKind::Scale {
                 pivot_tick: 0,
                 grab_dist: 360.0,
-                max_k: scale_max_k(0, 720, 3840),
             },
             grab_tick: 360.0,
             grab_note: 60,
             gesture: 3,
         };
-        let frame = modal.frame(&data, &[0, 1], 720.0, 60, Snap::on(240), 3840);
+        let frame = modal.frame(&data, &[0, 1], 720.0, 60, Snap::on(240));
         assert!((frame.scale_k - 2.0).abs() < 1e-6);
-        let intent = modal
-            .finalize(&data, &[0, 1], frame, 3840)
-            .expect("a real scale");
+        let intent = modal.finalize(&data, &[0, 1], frame).expect("a real scale");
         assert!(matches!(
             intent,
             RollIntent::ScaleNotes { pivot_tick: 0, factor, gesture: 3 }
@@ -5307,8 +5231,8 @@ mod tests {
         ));
 
         // A no-op scale (factor exactly 1) spends no undo step.
-        let frame = modal.frame(&data, &[0, 1], 360.0, 60, Snap::on(240), 3840);
-        assert_eq!(modal.finalize(&data, &[0, 1], frame, 3840), None);
+        let frame = modal.frame(&data, &[0, 1], 360.0, 60, Snap::on(240));
+        assert_eq!(modal.finalize(&data, &[0, 1], frame), None);
     }
 
     #[test]
@@ -5325,10 +5249,10 @@ mod tests {
             grab_note: 60,
             gesture: 4,
         };
-        let frame = modal.frame(&data, &[0, 1], 1200.0, 60, Snap::on(240), 3840);
+        let frame = modal.frame(&data, &[0, 1], 1200.0, 60, Snap::on(240));
         assert_eq!(frame.edge, Some((StretchEdge::End, 480)));
         let intent = modal
-            .finalize(&data, &[0, 1], frame, 3840)
+            .finalize(&data, &[0, 1], frame)
             .expect("a real stretch");
         assert!(matches!(
             intent,
@@ -5345,11 +5269,9 @@ mod tests {
             lo: 0,
             hi: 720,
         };
-        let frame = modal.frame(&data, &[0, 1], 480.0, 60, Snap::on(240), 3840);
+        let frame = modal.frame(&data, &[0, 1], 480.0, 60, Snap::on(240));
         assert_eq!(frame.edge, Some((StretchEdge::Start, 480)));
-        let intent = modal
-            .finalize(&data, &[0, 1], frame, 3840)
-            .expect("a real trim");
+        let intent = modal.finalize(&data, &[0, 1], frame).expect("a real trim");
         assert!(matches!(
             intent,
             RollIntent::ResizeStart {
@@ -5359,8 +5281,8 @@ mod tests {
         ));
 
         // A pointer at the edge confirms nothing.
-        let frame = modal.frame(&data, &[0, 1], 0.0, 60, Snap::on(240), 3840);
-        assert_eq!(modal.finalize(&data, &[0, 1], frame, 3840), None);
+        let frame = modal.frame(&data, &[0, 1], 0.0, 60, Snap::on(240));
+        assert_eq!(modal.finalize(&data, &[0, 1], frame), None);
     }
 
     #[test]
@@ -5510,9 +5432,22 @@ mod tests {
     }
 
     #[test]
-    fn scale_max_k_caps_the_stretch_at_the_loop_end() {
-        assert!((scale_max_k(0, 720, 3840) - 3840.0 / 720.0).abs() < 1e-3);
-        assert!((scale_max_k(240, 720, 3840) - 3600.0 / 480.0).abs() < 1e-3);
+    fn a_modal_scale_is_not_capped_by_the_window() {
+        // F-061: the content may grow past the window, so the scale factor is
+        // continuous in both directions (only the per-note command clamps
+        // apply).
+        let data = data_with(vec![note(0, 240, 60), note(480, 240, 62)]);
+        let modal = Modal {
+            kind: ModalKind::Scale {
+                pivot_tick: 0,
+                grab_dist: 360.0,
+            },
+            grab_tick: 360.0,
+            grab_note: 60,
+            gesture: 1,
+        };
+        let frame = modal.frame(&data, &[0, 1], 4000.0, 60, Snap::OFF);
+        assert!(frame.scale_k > 10.0, "no ceiling survives");
     }
 
     // ---- P3: subject assembly, focus cycling, context-wide view window ----
@@ -5755,13 +5690,13 @@ mod tests {
         let mut state = RollState::new();
         state.selection = vec![0, 1];
         state.knife_armed = true;
-        state.arm_tool(RollArm::Grab, &data, 300.0, 60, 3840);
+        state.arm_tool(RollArm::Grab, &data, 300.0, 60);
         let modal = state.modal.as_ref().expect("grab must arm");
         assert_eq!(modal.grab_tick, 300.0);
         assert_eq!(modal.grab_note, 60);
         assert!(!state.knife_armed, "arming a modal disarms the knife");
         // Stretch arms on the selection's bbox, not on the pointer.
-        state.arm_tool(RollArm::Stretch, &data, 300.0, 60, 3840);
+        state.arm_tool(RollArm::Stretch, &data, 300.0, 60);
         assert!(matches!(
             state.modal.as_ref().map(|m| m.kind),
             Some(ModalKind::Stretch {
@@ -5772,7 +5707,7 @@ mod tests {
         ));
         // Scale pivots on the bbox start and measures the grab distance from
         // it — the deferred grab point lands here, not on a button.
-        state.arm_tool(RollArm::Scale, &data, 300.0, 60, 3840);
+        state.arm_tool(RollArm::Scale, &data, 300.0, 60);
         assert!(matches!(
             state.modal.as_ref().map(|m| m.kind),
             Some(ModalKind::Scale { pivot_tick: 0, .. })
@@ -5786,7 +5721,7 @@ mod tests {
         let data = pair_data();
         let mut state = RollState::new();
         for arm in [RollArm::Grab, RollArm::Scale, RollArm::Stretch] {
-            state.arm_tool(arm, &data, 0.0, 60, 3840);
+            state.arm_tool(arm, &data, 0.0, 60);
             assert!(!state.modal_active(), "{arm:?} must not arm empty");
             assert!(
                 state.take_status().is_some(),
@@ -5794,7 +5729,7 @@ mod tests {
             );
         }
         // The knife needs no selection: it cuts whatever the stroke crosses.
-        state.arm_tool(RollArm::Knife, &data, 0.0, 60, 3840);
+        state.arm_tool(RollArm::Knife, &data, 0.0, 60);
         assert!(state.knife_armed);
     }
 

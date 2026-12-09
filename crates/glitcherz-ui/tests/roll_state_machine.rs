@@ -1141,11 +1141,13 @@ fn a_ghost_note_is_painted_but_never_hit() {
     );
 }
 
-/// P3 (spec `roll-multiclip.md` D2): the view may scroll past the focus clip,
-/// but drawing stays inside it. A draw drag over a ghost creates nothing —
-/// otherwise the note would land clamped to tick 0, far from the pointer.
+/// F-061: the clip's right edge no longer clamps a write. Drawing past the
+/// focus window — here, over the tiled neighbour — lands the note at the
+/// pointer tick in the shared data instead of collapsing it onto tick 0. The
+/// window that shows it is the neighbour's (the focus clip's own growth stops
+/// at the neighbour's start, see `clip-window-cap.md`).
 #[test]
-fn drawing_stops_at_the_focus_clips_edges() {
+fn drawing_past_the_window_writes_at_the_pointer_tick() {
     let mut f = Fixture::new();
     let bar = TICKS_PER_BAR;
     let idx = f.midi_data.len() as u32;
@@ -1175,13 +1177,18 @@ fn drawing_stops_at_the_focus_clips_edges() {
         "inside the clip a draw must create: got {inside:?}"
     );
 
-    // One bar to the right — over the ghost — nothing is created.
+    // One bar to the right — over the ghost — the note lands there, not at 0.
     let outside = f.drag(at(bar as f32 + 100.0), at(bar as f32 + 300.0));
+    let start = outside
+        .iter()
+        .find_map(|intent| match intent {
+            RollIntent::AddNote { start, .. } => Some(*start),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("a draw past the window must create: got {outside:?}"));
     assert!(
-        !outside
-            .iter()
-            .any(|intent| matches!(intent, RollIntent::AddNote { .. })),
-        "a draw over a ghost must not create: got {outside:?}"
+        start >= i64::from(bar),
+        "the note keeps the pointer tick (got start {start})"
     );
 }
 
@@ -1478,13 +1485,13 @@ fn cmd_a_selects_every_note_and_cmd_shift_a_clears() {
     assert!(f.state.selection.is_empty(), "Cmd+Shift+A clears");
 }
 
-/// Regression (user report, 2026-11-05): dragging a note past the clip edge
-/// used to leave its **tail** outside the clip — a state the engine cannot
-/// schedule and the roll draws half-clipped, so Ctrl+Z appeared to do
-/// nothing. The drag must stop at the clip's tail, and the intents it emits
-/// must replay into exactly one undo step.
+/// Regression (user report, 2026-11-05) → revised by F-061: the drag used to
+/// be clamped at the window's tail, which left the note half-clipped when the
+/// pointer went past it. The window is now a *soft* limit: the write follows
+/// the pointer, the data grows to cover it, and the drag still replays into
+/// exactly one undo step.
 #[test]
-fn a_drag_out_of_the_clip_stops_at_the_tail_and_undoes_in_one_step() {
+fn a_drag_past_the_window_follows_the_pointer_and_undoes_in_one_step() {
     use glitcherz_command::Session;
     use glitcherz_model::Project;
 
@@ -1544,8 +1551,8 @@ fn a_drag_out_of_the_clip_stops_at_the_tail_and_undoes_in_one_step() {
         .copied()
         .expect("note A");
     assert!(
-        dragged_note.start + dragged_note.length <= i64::from(TICKS_PER_BAR),
-        "the tail stays inside the clip: {}..{}",
+        dragged_note.start > i64::from(TICKS_PER_BAR),
+        "the drag is not clamped at the window's tail: {}..{}",
         dragged_note.start,
         dragged_note.end()
     );

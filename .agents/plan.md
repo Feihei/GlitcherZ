@@ -430,6 +430,7 @@ Spec：`spec/capacity-budget.md`（D1–D11 + 实测表）。
 | F-058 | 每轨 MIDI 输出 + 24 ppqn 时钟 | 已交付（2026-12-07） | `spec/midi-output.md` | `implementation.md` F-058 |
 | F-059 | FLAC 导出 | 已交付（2026-12-07） | `spec/flac-export.md` | `implementation.md` F-059 |
 | F-060 | 容量预算（锚点 / 小节 / pending offs / 节点与接线 / 轨道） | 已交付（2026-12-08） | `spec/capacity-budget.md` | `implementation.md` F-060 T1–T3 |
+| F-061 | clip 窗口跟随的软上限（邻居为界 / 去棘轮 / paste 命令化 / 卷帘窗口带） | 已交付（2026-12-09） | `spec/clip-window-cap.md` | `implementation.md` F-061 |
 
 ## 明确不做（全局）
 

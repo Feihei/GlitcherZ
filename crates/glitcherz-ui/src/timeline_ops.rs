@@ -1553,7 +1553,14 @@ impl GlitcherZApp {
             return;
         }
         let bar = i64::from(self.project().ticks_per_bar_at(start).max(1));
-        let growth = curve_growth(offset, span, length, tick, bar, looping);
+        // F-061 D2/D3: implicit growth stops at the next control clip on the
+        // track, exactly like the MIDI path — a curve edit must not silently
+        // overlap a neighbour either.
+        let cap = self
+            .project()
+            .next_curve_clip_start(track, clip)
+            .map(|next| i64::from(next) - i64::from(start) + offset);
+        let growth = curve_growth(offset, span, length, tick, bar, looping, cap);
         let before = self.begin_edit();
         if let Some((new_length, new_span)) = growth {
             let project = self.project_mut();
@@ -2776,6 +2783,7 @@ fn curve_growth(
     tick: u32,
     bar: i64,
     looping: bool,
+    cap: Option<i64>,
 ) -> Option<(u32, u32)> {
     if looping {
         return None;
@@ -2789,12 +2797,14 @@ fn curve_growth(
     let new_span = if needed > i64::from(span) {
         let bar = bar.max(1);
         let bars = needed.saturating_add(bar - 1) / bar;
-        u32::try_from(bars.saturating_mul(bar))
-            .unwrap_or(u32::MAX)
-            .max(span)
+        let grown = bars.saturating_mul(bar).max(i64::from(span));
+        // F-061 D3: the neighbour is a soft ceiling — the anchor stays in the
+        // data, the window just stops short of the next clip.
+        cap.map_or(grown, |cap| grown.min(cap.max(1)))
     } else {
-        span
+        i64::from(span)
     };
+    let new_span = u32::try_from(new_span).unwrap_or(u32::MAX);
     (content != length || new_span != span).then_some((content, new_span))
 }
 
@@ -3626,7 +3636,7 @@ mod tests {
         let bar = i64::from(TICKS_PER_BAR);
         // A one-bar clip, anchor written in bar 3 (tick 2 bars + 100).
         let tick = (3 * bar + 100) as u32;
-        let (length, span) = curve_growth(0, TICKS_PER_BAR, TICKS_PER_BAR, tick, bar, false)
+        let (length, span) = curve_growth(0, TICKS_PER_BAR, TICKS_PER_BAR, tick, bar, false, None)
             .expect("past the content there is something to grow");
         assert_eq!(length, tick + 1, "the content covers the new anchor");
         assert_eq!(
@@ -3642,7 +3652,7 @@ mod tests {
     fn an_anchor_inside_the_content_grows_nothing() {
         let bar = i64::from(TICKS_PER_BAR);
         assert_eq!(
-            curve_growth(0, TICKS_PER_BAR, TICKS_PER_BAR, 480, bar, false),
+            curve_growth(0, TICKS_PER_BAR, TICKS_PER_BAR, 480, bar, false, None),
             None
         );
         // Content one tick short of the window still needs growing at the edge
@@ -3654,7 +3664,8 @@ mod tests {
                 TICKS_PER_BAR - 1,
                 TICKS_PER_BAR,
                 bar,
-                false
+                false,
+                None,
             ),
             Some((TICKS_PER_BAR + 1, 2 * TICKS_PER_BAR))
         );
@@ -3666,7 +3677,7 @@ mod tests {
     fn a_looping_curve_never_grows() {
         let bar = i64::from(TICKS_PER_BAR);
         assert_eq!(
-            curve_growth(0, TICKS_PER_BAR, 480, 4 * TICKS_PER_BAR, bar, true),
+            curve_growth(0, TICKS_PER_BAR, 480, 4 * TICKS_PER_BAR, bar, true, None),
             None
         );
     }
@@ -3683,6 +3694,7 @@ mod tests {
             5 * TICKS_PER_BAR,
             bar,
             false,
+            None,
         )
         .expect("the anchor sits past the window");
         assert_eq!(length, 5 * TICKS_PER_BAR + 1);

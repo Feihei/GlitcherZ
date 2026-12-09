@@ -223,12 +223,11 @@ fn fit_window(session: &mut Session, params: &Value) -> crate::Result<Value> {
             .filter(|note| note.start >= target.source_offset && note.start < window_end)
             .map(|note| note.start)
             .min();
-        let last = data
-            .notes()
-            .iter()
-            .filter(|note| note.start < window_end && note.end() > target.source_offset)
-            .map(|note| note.end())
-            .max();
+        // F-061 D4: the right edge looks at the **whole** content, so `fit` can
+        // recover a tail that a manual trim — or the neighbour cap on implicit
+        // growth — left outside the window. It may therefore reach into the
+        // next clip: that overlap is explicit and allowed.
+        let last = data.notes().iter().map(|note| note.end()).max();
         let end = data
             .notes()
             .iter()
@@ -246,33 +245,13 @@ fn fit_window(session: &mut Session, params: &Value) -> crate::Result<Value> {
             last,
         )
     };
-    if end > length {
-        let new_len = u32::try_from(end).unwrap_or(u32::MAX);
-        let source = {
-            let project = session.project();
-            if project.midi_data_refs(data_idx) > 1 {
-                project.midi_data.get(data_idx as usize).cloned()
-            } else {
-                None
-            }
-        };
-        let project = session.project_mut();
-        let data_idx = if let Some(source) = source {
-            let new_idx = project.push_midi_data_copy(&source);
-            if let Some(target) = project
-                .midi_tracks
-                .get_mut(track)
-                .and_then(|t| t.clips.get_mut(clip))
-            {
-                target.data = new_idx;
-            }
-            new_idx
-        } else {
-            data_idx
-        };
-        if let Some(data) = project.midi_data_mut(data_idx) {
-            data.length_ticks = data.length_ticks.max(new_len);
-        }
+    // F-061 D6: the content length follows the events in place. It is content
+    // metadata shared by every reference, so growing it never copies the data
+    // (a private window is all a clip owns).
+    if end > length
+        && let Some(data) = session.project_mut().midi_data_mut(data_idx)
+    {
+        data.length_ticks = u32::try_from(end).unwrap_or(u32::MAX);
     }
     let bar = i64::from(session.project().ticks_per_bar_at(start).max(1));
     // F-045 D10: the structural floor is one beat, not one bar — a fit on a
@@ -299,7 +278,10 @@ fn fit_window(session: &mut Session, params: &Value) -> crate::Result<Value> {
             .saturating_mul(bar);
         new_span = (ceil - new_offset).max(beat);
     }
-    let span = u32::try_from(new_span).unwrap_or(u32::MAX);
+    let max_span = (MAX_ARRANGEMENT_TICKS - u64::from(start)).min(u64::from(u32::MAX)) as u32;
+    let span = u32::try_from(new_span)
+        .unwrap_or(u32::MAX)
+        .clamp(1, max_span.max(1));
     let Some(target) = session
         .project_mut()
         .midi_tracks
@@ -310,6 +292,9 @@ fn fit_window(session: &mut Session, params: &Value) -> crate::Result<Value> {
     };
     target.source_offset = new_offset;
     target.span_ticks = span;
+    // F-061 D4 (F-041 D31 re-armed): fitting re-enables the follow, so later
+    // content writes track the content again until the next manual trim.
+    target.window_follow = true;
     Ok(json!({
         "source_offset": new_offset,
         "span_ticks": span,

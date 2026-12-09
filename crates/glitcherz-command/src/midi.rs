@@ -70,6 +70,15 @@ pub fn specs() -> Vec<crate::CommandSpec> {
             notes_duplicate
         ),
         crate::cmd!(
+            "midi.notes_paste",
+            "Paste Notes",
+            ["Midi"],
+            None,
+            "{track, clip, notes: [{start_ticks, length_ticks, note, velocity?, channel?}]} → {pasted, indices: [n]}",
+            always,
+            notes_paste
+        ),
+        crate::cmd!(
             "midi.notes_scale",
             "Scale Notes",
             ["Midi"],
@@ -640,6 +649,61 @@ fn notes_duplicate(session: &mut Session, params: &Value) -> crate::Result<Value
     notes.extend(copies.iter().copied());
     notes.sort_by_key(|n| (n.start, n.note, n.channel, n.length, n.velocity));
     Ok(json!({ "created": copies.len(), "indices": locate(notes, &copies) }))
+}
+
+/// Appends a clipboard snapshot's notes (F-061 D8).
+///
+/// The piano roll applies the paste anchor itself (it owns the clipboard and
+/// the playhead), so the command takes the notes verbatim — but it must still
+/// be a command: that is what gets the write-time growth, the engine sync and
+/// one undo step. Returns the pasted indices so the UI can select them.
+fn notes_paste(session: &mut Session, params: &Value) -> crate::Result<Value> {
+    let pasted: Vec<Note> = params
+        .get("notes")
+        .and_then(Value::as_array)
+        .map(|list| {
+            list.iter()
+                .map(|note| Note {
+                    start: note
+                        .get("start_ticks")
+                        .and_then(Value::as_i64)
+                        .unwrap_or(0)
+                        .max(0),
+                    length: note
+                        .get("length_ticks")
+                        .and_then(Value::as_i64)
+                        .unwrap_or(240)
+                        .max(1),
+                    note: note
+                        .get("note")
+                        .and_then(Value::as_i64)
+                        .unwrap_or(60)
+                        .clamp(0, 127) as u8,
+                    velocity: note
+                        .get("velocity")
+                        .and_then(Value::as_i64)
+                        .unwrap_or(i64::from(glitcherz_model::DEFAULT_VELOCITY))
+                        .clamp(i64::from(glitcherz_model::MIN_VELOCITY), 127)
+                        as u8,
+                    channel: note
+                        .get("channel")
+                        .and_then(Value::as_i64)
+                        .unwrap_or(0)
+                        .clamp(0, 15) as u8,
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    if pasted.is_empty() {
+        return Err(bad_params(
+            "midi.notes_paste",
+            "`notes` must hold at least one note",
+        ));
+    }
+    let notes = notes_mut(session, "midi.notes_paste", params)?;
+    notes.extend(pasted.iter().copied());
+    notes.sort_by_key(|n| (n.start, n.note, n.channel, n.length, n.velocity));
+    Ok(json!({ "pasted": pasted.len(), "indices": locate(notes, &pasted) }))
 }
 
 /// Time-scales the selection around `pivot_tick` by `factor` (the piano

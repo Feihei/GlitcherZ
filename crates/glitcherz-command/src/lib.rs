@@ -620,17 +620,25 @@ impl Session {
         }
     }
 
-    /// F-041 M10/M10.8: extends the targeted MIDI entry to cover every note the
-    /// command wrote, then grows the window's right edge to the last note-off
-    /// rounded up to a bar (never shrinking it). Shared content is copied
-    /// first (the window stays private).
+    /// F-061 (supersedes F-041 M10/M10.8): after a `midi.*` write, keep the
+    /// shared content length covering every note, then let a **following**
+    /// window track that content.
+    ///
+    /// The ceiling is structural, not content-derived: the next clip on the
+    /// track. Growing into it would silently overlap a neighbour, so implicit
+    /// growth stops there (the content stays in the data and simply does not
+    /// play through this window). Explicit gestures — T, the edge drag,
+    /// `clip.fit_window` — are not capped: deliberate overlap is a thing.
+    ///
+    /// Length changes never copy the data (F-061 D6): `length_ticks` is content
+    /// metadata every reference shares; only the window is private.
     fn grow_midi_data_to_notes(&mut self, params: &Value) {
         let track = params.get("track").and_then(Value::as_u64).unwrap_or(0) as usize;
         let clip = params.get("clip").and_then(Value::as_u64).unwrap_or(0) as usize;
         // F-041 M10.2: a first write in the leading blank may use a negative
         // data tick; normalize it before growing/fitting.
         self.pull_negative_note_starts_into_data(track, clip);
-        let (data_idx, offset, start_ticks, end, length) = {
+        let (data_idx, offset, start_ticks, span, end, follow, cap) = {
             let project = self.project();
             let Some(target) = project
                 .midi_tracks
@@ -648,63 +656,43 @@ impl Session {
                 .map(|note| note.start.saturating_add(note.length))
                 .max()
                 .unwrap_or(0);
+            // The structural ceiling in data ticks (F-061 D2). `None` = free.
+            let cap = project
+                .next_midi_clip_start(track, clip)
+                .map(|next| i64::from(next) - i64::from(target.start_ticks) + target.source_offset);
             (
                 target.data,
                 target.source_offset,
                 target.start_ticks,
+                i64::from(target.span_ticks),
                 end,
-                i64::from(data.length_ticks),
+                target.window_follow,
+                cap,
             )
         };
-        if end > length {
-            let new_len = u32::try_from(end).unwrap_or(u32::MAX);
-            let source = {
-                let project = self.project();
-                if project.midi_data_refs(data_idx) > 1 {
-                    project.midi_data.get(data_idx as usize).cloned()
-                } else {
-                    None
-                }
-            };
-            let project = self.project_mut();
-            let data_idx = if let Some(source) = source {
-                let new_idx = project.push_midi_data_copy(&source);
-                if let Some(target) = project
-                    .midi_tracks
-                    .get_mut(track)
-                    .and_then(|track| track.clips.get_mut(clip))
-                {
-                    target.data = new_idx;
-                }
-                new_idx
-            } else {
-                data_idx
-            };
-            if let Some(data) = project.midi_data_mut(data_idx) {
-                data.length_ticks = data.length_ticks.max(new_len);
-            }
-        } else if end < length {
-            // F-041 M10.10: the stored content length follows the notes down
-            // as well — shortening a note shrinks the data block instead of
-            // leaving a 100-bar ghost behind. Every reference sees the same
-            // (truly shorter) content.
-            if let Some(data) = self.project_mut().midi_data_mut(data_idx) {
-                data.length_ticks = u32::try_from(end).unwrap_or(u32::MAX).max(1);
-            }
+        // M10.10: the stored length follows the notes down as well, so a
+        // shortened note does not leave a 100-bar ghost behind.
+        let length = u32::try_from(end.max(1)).unwrap_or(u32::MAX);
+        if let Some(data) = self.project_mut().midi_data_mut(data_idx) {
+            data.length_ticks = length;
         }
-        // F-041 M10.8/M10.10: the window's right edge sits at the last
-        // note-off rounded up to a bar — growing AND shrinking with the
-        // notes, so a shortened note no longer leaves an oversized window
-        // behind. The cap is computed in data coordinates (same formula the
-        // timeline's stretch/resize use), then pulled back by the window
-        // offset, so the edge lands on the bar grid.
+        // F-061 D3: a window that stopped following (manual trim) keeps its
+        // size — content edits then only touch the data.
+        if !follow {
+            return;
+        }
+        // M10.8: the right edge sits at the last note-off rounded up to the
+        // bar. Growth is capped by the neighbour; an existing overlap (from an
+        // explicit gesture) is left alone, never quietly trimmed back.
         let bar = i64::from(self.project().ticks_per_bar_at(start_ticks).max(1));
         let content_limit = end.saturating_add(bar - 1).div_euclid(bar) * bar;
-        let span = content_limit
-            .saturating_sub(offset)
-            .max(bar)
-            .min(i64::from(u32::MAX));
-        let span = u32::try_from(span).unwrap_or(u32::MAX);
+        let mut next_span = content_limit.saturating_sub(offset).max(bar);
+        if next_span > span
+            && let Some(cap) = cap
+        {
+            next_span = next_span.min(cap.max(1));
+        }
+        let span = u32::try_from(next_span.min(i64::from(u32::MAX))).unwrap_or(u32::MAX);
         if let Some(target) = self
             .project_mut()
             .midi_tracks
@@ -948,9 +936,10 @@ mod journal_tests {
         assert_eq!(clip.span_ticks, 7680 - 3840, "last note-off rounds up");
     }
 
-    /// F-041 M10.1: `clip.fit_window` turns the window follower back on and sizes
+    /// F-061 D4 (F-041 D31 re-armed): `clip.fit_window` turns the follower
+    /// back on and sizes the right edge to the content end.
     #[test]
-    fn fit_window_follows_the_last_note_off() {
+    fn fit_window_rearms_the_follow_and_fits_the_last_note_off() {
         let mut session = session_with_note();
         {
             let project = session.project_mut();
@@ -969,7 +958,7 @@ mod journal_tests {
             .execute("clip.fit_window", &json!({ "track": 0, "clip": 0 }))
             .unwrap();
         let clip = &session.project().midi_tracks[0].clips[0];
-        assert!(!clip.window_follow, "fit does not change the follow state");
+        assert!(clip.window_follow, "fit re-arms the follow");
         assert_eq!(
             clip.span_ticks,
             glitcherz_model::TICKS_PER_BAR,
@@ -1027,10 +1016,12 @@ mod journal_tests {
         );
     }
 
-    /// F-041 M10: growing a shared entry copies it first; the other clip keeps
-    /// the original content untouched.
+    /// F-061 D5/D6: growing the content never copies the data — `length_ticks`
+    /// is content metadata every reference shares, while only the window is
+    /// private. The write here is capped by the sibling clip at tick 384, so
+    /// the window stays put instead of growing over it.
     #[test]
-    fn note_add_copies_shared_content_when_growing() {
+    fn note_add_grows_shared_content_in_place() {
         let mut session = session_with_note();
         {
             let project = session.project_mut();
@@ -1059,11 +1050,17 @@ mod journal_tests {
         let project = session.project();
         let first = &project.midi_tracks[0].clips[0];
         let second = &project.midi_tracks[0].clips[1];
-        assert_ne!(first.data, original, "the written clip got its own entry");
-        assert_eq!(second.data, original, "the other clip keeps the original");
-        assert_eq!(project.midi_data_refs(first.data), 1);
-        assert!(project.midi_data[first.data as usize].length_ticks >= 840);
-        assert_eq!(project.midi_data[original as usize].length_ticks, 384);
+        assert_eq!(first.data, original, "growth keeps the entry shared");
+        assert_eq!(second.data, original);
+        assert_eq!(project.midi_data_refs(original), 2);
+        assert!(
+            project.midi_data[original as usize].length_ticks >= 840,
+            "the shared length covers the written note"
+        );
+        assert_eq!(
+            first.span_ticks, 384,
+            "implicit growth stops at the sibling clip instead of overlapping it"
+        );
     }
 
     /// F-041 M10.10: the window follows the content both ways — a note
@@ -1107,6 +1104,71 @@ mod journal_tests {
         );
         let data = project.midi_data_of(clip).expect("data");
         assert_eq!(data.length_ticks, 360, "the stored content shrank too");
+    }
+
+    /// F-061 D8: `midi.notes_paste` appends the clipboard snapshot, restores
+    /// the sort order, reports the new indices and gets the same write-time
+    /// growth a drawn note gets (which is why paste had to become a command).
+    #[test]
+    fn notes_paste_appends_and_reports_indices() {
+        let mut session = session_with_note();
+        let value = session
+            .execute(
+                "midi.notes_paste",
+                &json!({
+                    "track": 0,
+                    "clip": 0,
+                    "notes": [
+                        { "start_ticks": 720, "length_ticks": 240, "note": 64, "velocity": 90 },
+                        { "start_ticks": 960, "length_ticks": 240, "note": 67 },
+                    ],
+                }),
+            )
+            .unwrap();
+        let indices: Vec<u64> = value["indices"]
+            .as_array()
+            .expect("indices")
+            .iter()
+            .filter_map(Value::as_u64)
+            .collect();
+        assert_eq!(indices.len(), 2);
+        let project = session.project();
+        let clip = &project.midi_tracks[0].clips[0];
+        let data = project.midi_data_of(clip).expect("data");
+        assert_eq!(data.notes().len(), 3, "both pasted notes landed");
+        assert!(data.length_ticks >= 1200, "the paste grew the content");
+        assert_eq!(data.notes()[2].start, 960, "the sequence stays sorted");
+    }
+
+    /// F-061 D3: a window that stopped following (a manual trim) never moves
+    /// on a content write — only the data grows.
+    #[test]
+    fn a_trimmed_window_does_not_follow_a_write() {
+        let mut session = session_with_note();
+        {
+            let clip = &mut session.project_mut().midi_tracks[0].clips[0];
+            clip.window_follow = false;
+            clip.span_ticks = 192;
+        }
+        session
+            .execute(
+                "midi.note_add",
+                &json!({
+                    "track": 0,
+                    "clip": 0,
+                    "note": 70,
+                    "start_ticks": 600,
+                    "length_ticks": 240,
+                }),
+            )
+            .unwrap();
+        let project = session.project();
+        let clip = &project.midi_tracks[0].clips[0];
+        assert_eq!(clip.span_ticks, 192, "the trim sticks");
+        assert!(
+            project.midi_data_of(clip).expect("data").length_ticks >= 840,
+            "the content still grew behind the trimmed window"
+        );
     }
 
     #[test]
