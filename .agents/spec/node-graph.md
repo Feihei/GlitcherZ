@@ -22,7 +22,7 @@ related: [../plan.md, ../architecture.md]
 
 | # | 决策 | 内容 |
 | :--- | :--- | :--- |
-| D1 | 定容规模 | **64 节点 / 128 连线 / 每节点 ≤8 入边**，超限在 UI 拒绝；全部实时结构定容预分配（与现有 `MAX_*` 风格一致） |
+| D1 | 定容规模 | **64 节点 / 128 连线 / 每节点 ≤8 入边**（本 spec 写作时的规模，现已由 F-060 抬到 **128 节点 / 512 连线**，入边仍为 8 / mixer 32），超限在 UI 拒绝；全部实时结构定容预分配（与现有 `MAX_*` 风格一致） |
 | D2 | 端口剖面 | 由节点类型决定（见 §3 表），乐器 0 音频入、效果器 1入1出、通道条/求和多入边。**入边部分已被 D14/D15 修订（2026-10-09）；Z0（2026-11-08）新增双口内置效果器 2入1出** |
 | D3 | 连线三类型 | `Audio` / `Midi` / `Automation`，与端口类型绑定；类型不匹配 UI 拉线时拒绝，引擎侧零防御 |
 | D4 | 多入边求和 | 一个音频入口可接多条入边，自动求和（模拟信号直觉）。**已被 D14 修订（2026-10-09）：隐式加合废止** |
@@ -33,7 +33,7 @@ related: [../plan.md, ../architecture.md]
 | D9 | 实施策略 | **P1+P2 连做**，不留两套引擎并存中间态 |
 | D10 | 环路 | 拓扑排序失败（有环）→ 拒绝该连线；**P6 修订（2026-10-21）**：环必须经过一个显式 **Feedback 节点**才合法——该节点的入边是"抽头"，编译器把它排在抽头源**之前**（读上一块缓冲），因此环不再参与排序约束；不含 Feedback 节点的环仍然拒绝 |
 | D11 | node_id 持久化 | `node_id` 随项目文件持久化（完整形态里 cables 跨会话引用节点的前提，补全 P4 过渡期"会话内单调不持久化"的临时口径）；加载后引擎编译器从文档 `max(node_id) + 1` 继续单调分配 |
-| D12 | 轨道动态化 | MIDI 轨 `Vec<MidiTrack>`（引擎侧定容 `MAX_MIDI_TRACKS = 16` + 活跃轨数控制侧下发；`midi_targets`/路由表/音序器全部扩容）；自动化轨道顶层 `Vec<AutomationTrack>`（引擎已定容 16） |
+| D12 | 轨道动态化 | MIDI 轨 `Vec<MidiTrack>`（引擎侧定容 `MAX_MIDI_TRACKS`——本 spec 写作时 16，F-060 起为 32——+ 活跃轨数控制侧下发；`midi_targets`/路由表/音序器全部扩容）；自动化轨道顶层 `Vec<AutomationTrack>`（引擎已定容 16） |
 | D13 | 默认图全显式 | 默认拓扑（每轨 `声源→延迟→通道条→主输出` + MIDI 自连）全部以 `nodes + cables` 写入项目文档；加载器**纯按文档重建**引擎图，`GraphCompiler::default_graph` 退役为"新建项目生成初始文档"的参考实现；文档与引擎一张皮 |
 | D14 | 单输入语义（修订 D4，2026-10-09） | 音频节点**不允许多入边隐式加合**：每个音频入口 ≤1 条入边（乐器 0 条）。需要混合必须显式经 Mixer 节点（模块合成器式显式混音，消除不可见的隐式求和）。compile 期按节点类型校验，违反 → 拒绝连线。**Z0 修订（2026-11-08）**：唯一例外是 `NodeKind::Dual`——两个语义独立输入口 `Main`(0) / `Mod`(1)，每口 ≤1 条边；Mod 入边求和进整图共享的 aux scratch，**不进 `output`**，因此不构成隐式加合。其余节点逐样本语义不变 |
 | D15 | Mixer 节点 | 新节点类型吸收 ChannelStrip（strip 退役）：**输入通道数可变 1..32**（D21），每通道独立 **gain / pan / mute / solo**（虚拟通道条，2026-10-09 评审升级：弱化传统 DAW 轨道管理，按舞台调音台方式管理 solo/mute/pan）；输出级 pan/mute（主控段）。**solo 语义**：同一 mixer 内任一通道 solo 时，未 solo 通道静音（solo 作用域 = 单台 mixer，级联 mixer 各自独立） |
@@ -56,13 +56,13 @@ related: [../plan.md, ../architecture.md]
 | 主输出 | 1（单输入，D16） | 1（→硬件） | MasterGain 参数 | ✗ 固定 | 拓扑排序的汇点 |
 | 时间轴 | 0 | 0 | MIDI 出 ×n + 自动化出 ×n | ✗ 固定 | 见 §6 |
 
-约束（D14/D15/D17，Z0 修订）：非 mixer、非 Dual 节点 ≤1 条音频入边且 `in_port == 0`；Dual 节点 ≤2 条、`in_port ∈ {0,1}` 且每口唯一；mixer ≤32 且 `in_port` 唯一，compile 期校验拒绝；节点总出边不设限（一条输出可拉多根线，读同一缓冲）。定容调整：`MAX_IN_EDGES` 8→32（仅 mixer 用得到）、`MAX_CABLES` 128→256（一个 32 通道 mixer 即占 32 条线）。最大并发音频缓冲不变（64 × 2ch × 128 × 4B = 64 KB）。混合开销：32 通道 mixer 每块 32 × 128 × 2 ≈ 8K 次 FMA ≈ 8µs，48kHz 下 <0.5% 单核，可忽略。
+约束（D14/D15/D17，Z0 修订）：非 mixer、非 Dual 节点 ≤1 条音频入边且 `in_port == 0`；Dual 节点 ≤2 条、`in_port ∈ {0,1}` 且每口唯一；mixer ≤32 且 `in_port` 唯一，compile 期校验拒绝；节点总出边不设限（一条输出可拉多根线，读同一缓冲）。定容调整：`MAX_IN_EDGES` 8→32（仅 mixer 用得到）、`MAX_CABLES` 128→256→512（F-060 再翻倍；一个 32 通道 mixer 即占 32 条线）、`MAX_NODES` 64→128（F-060）。最大并发音频缓冲不变（64 × 2ch × 128 × 4B = 64 KB）。混合开销：32 通道 mixer 每块 32 × 128 × 2 ≈ 8K 次 FMA ≈ 8µs，48kHz 下 <0.5% 单核，可忽略。
 
 ## 4. 引擎侧数据结构（`glitcherz-engine::realtime::graph`，新模块）
 
 ```rust
-pub const MAX_NODES: usize = 64;
-pub const MAX_CABLES: usize = 256;     // D17：32 口 mixer 单节点即占 32 线
+pub const MAX_NODES: usize = 128;      // F-060：64 → 128
+pub const MAX_CABLES: usize = 512;     // F-060：256 → 512（D17：32 口 mixer 单节点即占 32 线）
 pub const MAX_IN_EDGES: usize = 32;    // D14/D15：仅 mixer 可达；其余节点 ≤1（compile 校验）
 pub const MAX_PENDING_EVENTS: usize = 32;   // 沿用 ClapNode 模式
 
@@ -101,7 +101,7 @@ pub struct RtGraph {
 3. 自动化求值：仅播放中，每条自动化轨道按其 `loop_ticks` 取模采样，按 **Automation 连线表**投递 `(node_id, param, value)` 到目标 `params` 槽；
 4. 按 `plan.order` 遍历：`output.clear()` → 各入边源 `output` **乘权累加**（D14：非 mixer 至多 1 条；mixer 逐边乘 `input_weights()` 的 L/R 权重，D20）→ 处理 `notes`/`params` 槽事件 → `processor.process(ctx, &mut output)`；**Z0 修订**：`kinds[s] == Dual` 时先清空整图共用的 aux scratch，把 `in_port == 1` 的入边按端口求和进 aux（`sum_into` 与 `sum_into_delayed` 两条路径同样分流），再调 `processor.process_with_aux(ctx, &mut output, Some(&aux))`；其余节点仍走 `process`
 5. 主输出槽的 `output` 即交错写出源（现 `master_channel` 的等价物）；
-6. Feedback 回传：电平表按 `node_id` 索引（预分配 64 原子数组），替换现 `track_levels[4]`。
+6. Feedback 回传：电平表按 `node_id` 索引（预分配 `MAX_NODES` 个原子，F-060 起 128），替换现 `track_levels[4]`。
 
 **`Processor` trait 的带默认实现方法**：D20 的 `input_weights()` 默认返回 `None`（= 单位权重），仅 `MixerProcessor` 覆写；Z0 再增 `process_with_aux(ctx, main, aux)`，默认转发 `process(ctx, main)`，仅双口效果覆写。两者都让既有内置节点与 CLAP/VST3 节点零改动。source 型节点（乐器）清零后写入；effect 型节点先按权求和入边再原地处理——与现语义一致。
 

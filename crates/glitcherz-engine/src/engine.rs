@@ -720,9 +720,10 @@ impl AudioEngine {
     /// [`AudioEngine::set_auto_route`] (D7/D17).
     ///
     /// D15 revision (2026-10-28): the table rides the **structure queue**, like
-    /// the MIDI clip tables. It owns no heap, but at 32 clips it is ~17 KB —
-    /// far too big for the `Copy` command queue. Returns `false` when the
-    /// queue is full (the update is dropped; the next edit re-sends it).
+    /// the MIDI clip tables. It is `Box`-owned since F-060 (~8 KiB at 128 clips,
+    /// 64 B per clip) — still far too big for the `Copy` command queue. Returns
+    /// `false` when the queue is full (the update is dropped; the next edit
+    /// re-sends it).
     pub fn set_control_clips(
         &mut self,
         index: usize,

@@ -22,7 +22,7 @@ arrangement 上混音"）没有载体——U5 解决的是"wav 当乐器弹"（n
 | D2 | 建 clip 入口 | **双击 audio 轨空白处弹 wav 文件对话框**（rfd），clip 出生在点击 tick（bar 吸附），`span_ticks` = wav 自然时长按当前 bpm 换算 | 用户确认：与 MIDI 轨双击建 clip 对称，可发现性好 |
 | D3 | 图拓扑 | 每轨一个 `NodeDoc::AudioTrack{node_id, track}` 节点：`NodeKind::Plain` 生成器（无入边、覆盖写私有 `node.output`，同 `Sf2VoiceProcessor` 语义）。加轨自动连 mixer 空闲通道（照 `add_midi_track` 的 delay→mixer 段）；用户可改拉到任意 mixer 通道 / master / 效果器链 | 节点图一等公民架构；timeline 不是引擎节点（P3 既有裁决），音频轨也走"每轨普通节点"通道，`ExecPlan`/`NodeKind` 零改动 |
 | D4 | 调度 | **`ProcessContext` 加 `song_ticks`（本块起始 transport tick）+ `transport_dt_ticks`（本块 tick 步进）**，block runner 在 `sequencer.advance` 之前从 `position_ticks` + effective_bpm 读取。`AudioTrackProcessor` 自持 clip 表，经 **`EngineCommand::SetAudioClips{node_id, clips}`** 更新（同 `SetTrackClips` 的逐帧重发模式） | processor 的唯一入口就是 `process(ctx)`；比例映射是绝对函数（每帧独立计算），ctx 两字段即够，无游标累积漂移 |
-| D5 | 文档 | `Project.audio_tracks: Vec<AudioTrack>`（serde default，版本不动）；`AudioTrack{name, clips}`；`AudioClip{start_ticks, span_ticks, path, gain(默认1.0)}`；`MAX_AUDIO_TRACKS = 8` | 照 `control_tracks` 加法先例；**不做 offset 头部裁剪**（比例映射下 start/span 已自洽，trim = 改 start+span）；gain 字段留位（serde 加法，v1 无 UI——轨级音量用 mixer 通道推子） |
+| D5 | 文档 | `Project.audio_tracks: Vec<AudioTrack>`（serde default，版本不动）；`AudioTrack{name, clips}`；`AudioClip{start_ticks, span_ticks, path, gain(默认1.0)}`；`MAX_AUDIO_TRACKS = 8`（**F-060 起为 16**；`AudioClip` 其后又加了 `name` / `group` / `muted` / `source_offset` / `source_len`（F-003 裁剪）与 `fade_in_s` / `fade_out_s`（F-056），均 serde 加法） | 照 `control_tracks` 加法先例；**不做 offset 头部裁剪**（比例映射下 start/span 已自洽，trim = 改 start+span）；gain 字段留位（serde 加法，v1 无 UI——轨级音量用 mixer 通道推子） |
 | D6 | 缓存与波形 | 复用 `SampleLibrary`（path→`Arc<SampleData>` 会话缓存）；`SampleData` 加载期计算 **peaks**（每 256 帧 min/max 对，`Box<[(f32,f32)]>`），音频轨与采样播放器共享缓存 | 波形渲染不重复解码；peaks 是纯加载期成本，RT 不 touch |
 | D7 | RT 契约 | `AudioTrackProcessor::process` 纯循环：逐 clip（活跃于本块 tick 区间者）逐帧线性插值读 wav、乘 gain、累加进 buffer。无 scratch、无分配、无锁；clip 表更新走命令队列块边界消费 | 实时铁律；插值内核平移自 U5 `render_voice` |
 | D8 | 测试 | 铁律两组（静音/NaN）+ 数学验证（帧位比例、span 变速、loop 重锚、seek 跳入 clip 中段、多 clip 同轨叠加）+ RT 审计（计数 allocator 零分配）+ model RON 往返（含 partial default） | AGENTS.md 强制 + U5 审计先例 |
@@ -49,7 +49,7 @@ arrangement 上混音"）没有载体——U5 解决的是"wav 当乐器弹"（n
 ## 4. 实现拆分
 
 - [x] **A1** model：`AudioTrack`/`AudioClip` + `Project.audio_tracks` +
-  `MAX_AUDIO_TRACKS`（=8）+ validate 段（loop 传 span——音频无循环字段）
+  `MAX_AUDIO_TRACKS`（=8，F-060 起 16）+ validate 段（loop 传 span——音频无循环字段）
   + RON 往返测试（含旧文件缺失字段 → 空 Vec）✅ 2026-10-24
 - [x] **A2** engine：`SampleData` 加 peaks（256 帧/列 min/max 对，双
   声道折叠）；`RtAudioClip`；`AudioTrackProcessor`（比例插值内核）；

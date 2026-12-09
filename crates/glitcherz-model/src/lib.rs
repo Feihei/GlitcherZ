@@ -6627,7 +6627,7 @@ impl TempoMap {
     /// Integrates the document's tempo curve up to the arrangement bound.
     pub fn new(project: &Project) -> Self {
         let base_spt = project.sec_per_tick().max(1.0e-9);
-        // `MAX_ARRANGEMENT_TICKS` is 256 bars × 3840 ticks — far inside u32,
+        // `MAX_ARRANGEMENT_TICKS` is 1024 bars × 3840 ticks — far inside u32,
         // and every clip position is validated against it.
         let end_tick = MAX_ARRANGEMENT_TICKS as u32;
 

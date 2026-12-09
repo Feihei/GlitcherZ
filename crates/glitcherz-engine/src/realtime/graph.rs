@@ -3358,8 +3358,8 @@ mod tests {
         for level in &levels.tracks[1..DEFAULT_MIDI_TRACKS] {
             assert!(level.abs() < 1e-9, "untriggered tracks should be silent");
         }
-        // In the fixed-capacity 16 tracks, unconfigured tracks (beyond the
-        // default 4) are always 0.
+        // In the fixed-capacity 32 tracks (MAX_MIDI_TRACKS, F-060), unconfigured
+        // tracks (beyond the default 4) are always 0.
         for level in levels.tracks[DEFAULT_MIDI_TRACKS..].iter() {
             assert!(level.abs() < 1e-12, "unconfigured track levels should be 0");
         }
@@ -4730,7 +4730,7 @@ mod tests {
         let (mut compiler, mut graph) = GraphCompiler::default_graph(SR, BLOCK);
         let (mut recycle_tx, mut recycle_rx) = recycle_channel();
         // 4 slots per track + capacity headroom: 8 consecutive insertions
-        // should all succeed (default graph uses 13/64 slots).
+        // should all succeed (default graph uses 13/128 slots).
         for _ in 0..8 {
             let (update, _) = expect_swap(
                 compiler.insert_effect(0, Box::new(HalfGain)),

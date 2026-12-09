@@ -770,8 +770,8 @@ impl GlitcherZApp {
     /// automation cable table, set via `apply_document` / `set_auto_endpoint`).
     pub(crate) fn send_control_clips(&mut self, index: usize) {
         let clips = headless::control_clip_table(self.project(), index);
-        // D15 revision: control tables ride the structure queue (they are
-        // ~17 KB at 32 clips — too big for the command queue).
+        // D15 revision: control tables ride the structure queue (~8 KiB at 128
+        // clips since F-060 — too big for the command queue).
         if !self.engine.set_control_clips(index, clips) {
             log::warn!("structure queue full: control clips of track {index} not updated");
         }

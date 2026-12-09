@@ -342,8 +342,8 @@ pub const MAX_METER_SEGS: usize = 65;
 /// Clip tables are **not** here (D15 revision, 2026-10-28): MIDI and control
 /// clip tables ride the structure queue (`GraphUpdate::SetMidiClips` /
 /// `SetControlClips`), so they never inflate the command-queue slot size. The
-/// MIDI table owns `Vec`s; the control table is a plain `Copy` array that only
-/// travels this way because of its size (`32 × ~544 B ≈ 17 KB`). This enum
+/// MIDI table owns `Vec`s; the control table is `Box`-owned and only travels
+/// this way because of its size (`128 × 64 B ≈ 8 KiB` since F-060). This enum
 /// stays small and `Copy`, and the queue keeps its 1024 slots at a negligible
 /// footprint.
 #[allow(clippy::large_enum_variant)]

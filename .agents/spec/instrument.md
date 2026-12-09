@@ -77,7 +77,7 @@ MIDI note ──► OscProcessor (waveform, pitch offset, per-sample glide)
 
 | ID | 决策 |
 | :--- | :--- |
-| D8 | `MAX_VOICES = 16`，与 `MAX_PENDING_OFFS_PER_TRACK`（16）对齐：音序器每轨最多同时保留 16 个待释放长音，更大的池从编排路径永远触达不到。虚拟键盘同样受此上限约束。 |
+| D8 | `MAX_VOICES = 16`，与 `MAX_PENDING_OFFS_PER_TRACK`（本 spec 写作时 16，F-060 起 64）对齐：音序器每轨最多同时保留 16 个待释放长音，更大的池从编排路径永远触达不到。虚拟键盘同样受此上限约束。**F-060 后 pending 槽已够装 64 个长音，声部池仍留 16**：池大小是音色设计（偷最老声部）而非容量边界，不随 pending 槽上抬。 |
 | D9 | 每个 voice 是完整链路 `OscProcessor → SvfProcessor → AdsrProcessor`，各自持有相位与滤波器状态；参数写入**广播**到所有 voice，`Attack/Decay/Sustain/Release/PitchOffset/Cutoff/Resonance/FilterMode/Waveform` 因此对整组声部一致。 |
 | D10 | 分配顺序：① 第一个 `env.is_idle()` 的槽；② 无空闲槽时偷**最老**（allocation stamp 最小）的 voice，并从其当前包络电平重新 Attack（`AdsrProcessor::trigger` 的既有语义），避免硬切。Release 尾音期间槽位仍被占用。 |
 | D11 | 同音先 release：`On{n}` 到达时先把所有 `note == n` 的 voice 送 Off，再分配新槽。这样重复触发是同音淡出 + 新音起音，不会让两条同音叠加成 +6 dB。 |

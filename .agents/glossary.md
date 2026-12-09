@@ -131,6 +131,10 @@
 | 曲线 | curve | 锚点序列实体 |
 | 泳道 | lane | 自动化曲线的编辑器行 |
 | 锚点 | anchor | 曲线上的控制点 |
+| 歌曲时间 | song time | 从 tick 0 起按 tempo 曲线积分的秒数，显示为 `m:ss.mmm`；状态栏一行是 `Pos {bar}.{beat} · {time}`（F-057，`format_timecode`） |
+| 淡入 / 淡出 | fade in / fade out | 音频 clip 字段 `fade_in_s` / `fade_out_s`，单位秒、相对窗口；边界那道固定 2 ms 的微淡另称 declick，不叫 fade（F-056） |
+| 输出端口 | output port | 硬件 MIDI 输出端口的绑定（`MidiTrack::midi_out`，F-058）；与节点端口（节点图）和插件端口区分，不混用 port |
+| 时钟发送 | clock send | 24 ppqn 时钟 + start / continue / stop 的工程级开关（F-058）；不写成 sync / MTC |
 
 ## MIDI 事件处理（spec midi-nodes.md）
 

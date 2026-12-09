@@ -23,7 +23,7 @@ GlitcherZ 是一款免费、开源的数字音频工作站，支持 Windows / ma
 cargo run -p glitcherz-app --release
 ```
 
-编译出的可执行文件叫 `glitcherz`。两个诊断参数：
+编译出的可执行文件叫 `glitcherz`。命令行入口：
 
 | 参数 | 作用 |
 | :--- | :--- |

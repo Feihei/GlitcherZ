@@ -21,9 +21,9 @@
 | # | 决策 | 内容 |
 | :--- | :--- | :--- |
 | D14 | Steps 退役 + clip 平铺（W2，2026-10-31 交付；语义 2026-11-04 修订） | `TrackSource::Steps` / pattern / 16-step 面板移除，统一 clip 模型。**clip 在 timeline 上平铺**：`span_ticks` 是容器、`loop_ticks` 是内容周期，内容在 `[start, start+span)` 内按 `loop_ticks` 循环（调度 `start + k·loop`，笔记与 control 曲线一致）。UI：块内按周期画**虚线分隔缝 + 重复段淡色**，标签追加 `×N`，与单周期长 clip 的纯色块区分；MIDI 块另外绘制只读音符缩略图（与 curve 预览同层）。拖右缘 = 扩展/缩短 clip 时间：单周期 clip 的 `loop` 随 `span` 同步（钢琴卷帘可编辑范围随之扩展），平铺 clip 保持重复次数、周期随 span 缩放。`Alt+T` 是独立的平铺工具（见 D29），`K` 刀切拒绝平铺 clip（需要相位相对的 loop 原点，模型不承载）。 |
-| D15 | clip 表走结构队列（2026-10-28 修订） | 每轨 ≤ **32** 个 clip（2026-10-28 二次修订：原 8 个是命令队列时代的副产物）；**单 clip 音符 / controller 数不再有引擎侧上限**（原 `MAX_CLIP_NOTES = 64` 是「整表塞进 `Copy` 命令槽」的副产物：真实 MIDI 一轨常 1000+ 音符，导入后直接不可保存）。修订后 note/ctrl 集合是**控制线程拥有的 `Vec`**：`MidiClipTable` 经结构队列（`GraphUpdate::SetMidiClips`）下发，音频线程 `mem::replace` 换入、把旧表推到 MIDI 垃圾队列由控制线程释放——与 audio clip 表（U6 D4）同一协议。命令队列回到小结构——control clip 表（`ControlClipTable`，定容 `Copy`、无堆所有权）也一并迁到 `GraphUpdate::SetControlClips`，纯因体积（32 × ~544 B ≈ 17 KB/槽）而非所有权；它不需要垃圾回执：音频线程直接原地覆盖旧表。文档侧 `MAX_CLIP_NOTES = 65536` 仅作病态文件防线；导入按 `smf::IMPORT_CLIP_NOTES = 4096` 分块（同 start tick 的音符不切开，块数超 `MAX_CLIPS_PER_TRACK` 时自适应放大块长）。 |
+| D15 | clip 表走结构队列（2026-10-28 修订） | 每轨 ≤ **32** 个 clip（2026-10-28 二次修订：原 8 个是命令队列时代的副产物；**F-041 M10 提到 128，现行值见 `capacity-budget.md`**）；**单 clip 音符 / controller 数不再有引擎侧上限**（原 `MAX_CLIP_NOTES = 64` 是「整表塞进 `Copy` 命令槽」的副产物：真实 MIDI 一轨常 1000+ 音符，导入后直接不可保存）。修订后 note/ctrl 集合是**控制线程拥有的 `Vec`**：`MidiClipTable` 经结构队列（`GraphUpdate::SetMidiClips`）下发，音频线程 `mem::replace` 换入、把旧表推到 MIDI 垃圾队列由控制线程释放——与 audio clip 表（U6 D4）同一协议。命令队列回到小结构——control clip 表（`ControlClipTable`，F-060 前为定容 `Copy`、32 × ~544 B ≈ 17 KB/槽；F-060 改为 `Box` + 每 clip 64 B，整表 8 KiB）也一并迁到 `GraphUpdate::SetControlClips`，纯因体积而非所有权；它不需要垃圾回执：音频线程直接原地覆盖旧表。文档侧 `MAX_CLIP_NOTES = 65536` 仅作病态文件防线；导入按 `smf::IMPORT_CLIP_NOTES = 4096` 分块（同 start tick 的音符不切开，块数超 `MAX_CLIPS_PER_TRACK` 时自适应放大块长）。 |
 | D25 | clip 数据 vs 命令分离（2026-10-28） | 结构性大数据（MIDI clip 表、audio clip 表）一律走结构队列 + 垃圾回执；命令队列只承载小而 `Copy` 的标量命令。判据：**载荷里带堆所有权（`Vec` / `Arc`）就不得进命令队列**——rtrb 按最大变体预分配，带 `Vec` 的变体只占一个表头（~24 B），定容数组变体却会把整条队列撑到 MB 级。 |
-| D16 | 编曲长度内容自适应 | arrangement 末尾 = 所有 clip 结束位置向上取整到小节；播放到末尾自动停止；一期不做 loop region。安全上限 256 小节（防病态文档）。 |
+| D16 | 编曲长度内容自适应 | arrangement 末尾 = 所有 clip 结束位置向上取整到小节；播放到末尾自动停止；一期不做 loop region。安全上限 256 小节（防病态文档；**F-060 起 1024 小节**）。 |
 | D17 | control clip 终点由连线决定 | 延续 D7：control 轨在 timeline 上只是时间容器，投递终点由节点图连线（`auto_routes`）决定；clip span 之外不投递（目标保持最后值）。删轨/改图不产生悬空绑定。 |
 | D26 | clip 命名（W3a，2026-10-31） | 三类 clip 结构各加 `name: String`（`#[serde(default)]` + 空值不序列化，旧文档读作空，**`PROJECT_VERSION` 不动**）。空名 = 未命名，块内回落内容摘要（`N notes` / `N anchors` / wav 文件名）。入口两条：选中 clip 后 `F2`（Windows 惯例，多选时取本轨首个选中项），或 `Alt+双击` clip 块。编辑为块内就地 `TextEdit`（复用 track rename 的行内骨架：Enter / 失焦提交，Esc 取消）；提交发 `TimelineAction::RenameClip`，app 层 `begin_edit`/`commit_edit` 一步 undo，**纯呈现、不推引擎**。右键仍是删除（不改旧手势）。SMF 导出不写 clip 名，v1 只存工程内。 |
 | D27 | loop 编辑规则（W2，2026-10-31；拉伸语义 2026-11-04 修订） | `resolve_loop(current, span, requested)` 只服务移动（`span` 不变，周期保持）与显式请求。T / 右缘拉伸走 `resolve_stretch_loop(current_loop, old_span, new_span)`：`loop == old_span`（单周期）→ `new_span`；`loop < old_span`（平铺）→ 保持 `old_span / loop` 的重复次数，周期按 span 缩放。`MoveResizeClip.loop_ticks` 由拖动起点快照计算，避免逐帧mutate造成漂移；不再读取 `Alt+拖右缘`。**音频 clip 不参与**（U11 裁剪语义，`loop_len` 返回自身 span）。文档不变量仍是 `1 ≤ loop ≤ span`，`PROJECT_VERSION` 不变。 |
@@ -53,12 +53,12 @@ ClipGroup: ( id, name, color )   // color = [u8; 3] RGB
 `name?` = W3a 的加法字段（空字符串不写盘）；`group?` = W3b 的加法字段（`None` 不写盘）。
 
 - 移除：`pattern` / `source` / 单 `clip` 字段、`TrackSource`。
-- 校验：每轨 clip ≤ 32、单 clip 音符 ≤ 65536（病态文件防线，见 D15 修订）、`span_ticks ≥ loop_ticks`、`start_ticks + span_ticks ≤ 256 小节`；越界报错不截断。
-- `PROJECT_VERSION = 4`，无兼容读路径（Q5 延续）。
+- 校验：每轨 clip ≤ `MAX_CLIPS_PER_TRACK`（32 → 128，F-041 M10）、单 clip 音符 ≤ 65536（病态文件防线，见 D15 修订）、`span_ticks ≥ loop_ticks`、`start_ticks + span_ticks ≤ MAX_ARRANGEMENT_TICKS`（256 → 1024 小节，F-060）；越界报错不截断。
+- `PROJECT_VERSION = 4`（T1 当时），无兼容读路径（Q5 延续）。**现状：v14**——其后 v5–v9 有迁移链，F-041 的 v11→v12 / v12→v13 / v13→v14 也都带迁移（见 `docs/project-files.md`）。
 
 ## 5. 引擎调度（Sequencer 重写）
 
-- `RtMidiClip { start, span, loop_ticks, notes[64], note_count }` / `RtControlClip` 同构，定容 `[[RtMidiClip; 8]; 16]`。
+- `RtMidiClip { start, span, loop_ticks, notes[64], note_count }` / `RtControlClip` 同构，定容 `[[RtMidiClip; 8]; 16]`。**T2 当时的形态；现状**：音符 / 控制器改由控制线程持有的 `Vec`（`RtMidiClip` 只留窗口 + 池索引，F-041），表定容 `MAX_TRACK_CLIPS = 128` × `MAX_MIDI_TRACKS = 32`（F-041 M10 / F-060），控制 clip 表每 clip 64 B（F-060）。
 - 调度：块对应的绝对 tick 窗口 `[pos, pos+block_ticks)` 内，扫描每轨 clip 列表；clip 内容按 `loop_ticks` 周期在 `[start, start+span)` 内平铺（D14；UI 也按同一周期绘制缩略图与虚线缝）；命中的音符转 `(track, NoteEvent)`，pending_offs 机制不变。
 - 自动化求值：查 control clips——span 内按周期映射曲线，span 外不投递。
 - 走带：位置到达 arrangement 末尾自动 stop；块边界调度精度注记延续（≤1 block jitter）。

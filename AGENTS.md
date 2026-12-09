@@ -6,11 +6,12 @@
 
 **GlitcherZ** 是一个使用 Rust 开发的跨平台（Windows / macOS / Linux）桌面数字音频工作站（DAW），参考 LMMS 的工作流，包含：
 
-- 内置音源合成器
-- 内置效果器（EQ、压缩、延迟、混响等）
-- 钢琴卷帘与编曲时间轴
+- 内置音源合成器（含 Modal / Pluck / Organ / Wavetable / SF2 / 鼓机 / 采样播放器）
+- 内置效果器（EQ、压缩、延迟、混响、Ring/AM·FM/PM Modulator、Vocoder 等）
+- 钢琴卷帘与编曲时间轴（clip 共享数据、淡入淡出、MIDI 输出）
 - 多轨混音器
-- （远期）VST3 / CLAP 插件宿主支持
+- VST3 / CLAP 插件宿主（扫描、GUI 嵌入、状态持久化）
+- 录音、音频剪辑、WAV / FLAC 导出，CLI 与 MCP 命令接口
 
 ## 技术栈
 
@@ -18,10 +19,14 @@
 | :--- | :--- |
 | 语言 | Rust（edition 2024，stable toolchain） |
 | 音频设备 | `cpal` |
+| 硬件 MIDI | `midir`（端口枚举、输入回调、每轨 MIDI 输出） |
 | 信号处理/合成 | 自研 DSP（`glitcherz-engine/src/realtime/`）；算法参考 `fundsp`（**非依赖**，取其思路不引 crate） |
+| 音频解码 | `hound`（WAV）、`symphonia`（FLAC / MP3 / Ogg Vorbis / AAC / AIFF） |
+| SF2 合成 | `rustysynth-ext`（vendored fork，`.vendor/`） |
 | GUI | `egui`（`eframe`） |
-| 线程通信 | `crossbeam-channel` / `rtrb`（实时无锁队列） |
+| 线程通信 | `rtrb` / `crossbeam-queue`（实时无锁队列） |
 | 序列化 | `serde` + `ron` |
+| 导出编码 | `flacenc`（FLAC 流式编码）、`claxon`（仅测试解码） |
 | 插件宿主 | `clack`（CLAP）、`vst3`（VST3，COM 绑定） |
 
 ## 目录结构
@@ -68,7 +73,7 @@ glitcherz/
   复合操作（内部会触发其他可撤销编辑）先 `session.suspend_history()`，收尾 `resume_history()` 再 commit——只记外层一步。
   组件层（钢琴卷帘/timeline）**只读文档 + 返回意图**（`RollIntent`/`TimelineAction`），由 app 层翻译成命令或守卫编辑；组件不得持有 `&mut` 文档。U4b 之后曲线编辑并入 timeline 的 inline 带（`TimelineAction::CurvePoint` / `CurveRemove`），独立的 automation lane 组件（`lane::show` + `LaneIntent`）已退休，模块改名 `curve.rs`，只剩轴映射（`axis`/`to_norm`/`from_norm`/`SNAP_TICKS`）。
 - **MIDI ops 纯函数化**：签名一律 `fn(&mut [Note], Options)`，原地修改、**不改变 slice 长度**（故可作用于选区），不碰 clip/track/context；随机部分走 seeded XorShift 保可测可复现。
-- **`glitcherz-ui` 面板方法分模块**：`impl GlitcherZApp` 的方法分布在 14 个同级模块（`transport` / `inspector_panel` / `mixer_panel` / `timeline_ops` / `patch_ops` / `file_ops` / `voices` / `recording` / `editing` / `engine_sync` / `settings` / `status_bar` / `keyboard` / `export_ops`），`lib.rs` 只留结构体、`new`、编辑守卫与 `ui()`。新方法写进对应模块，且必须 `pub(crate)` 才能被父模块与兄弟模块调用（私有方法对父模块不可见）。
+- **`glitcherz-ui` 面板方法分模块**：`impl GlitcherZApp` 的方法分布在 15 个同级模块（`transport` / `inspector_panel` / `mixer_panel` / `timeline_ops` / `patch_ops` / `file_ops` / `voices` / `recording` / `editing` / `engine_sync` / `settings` / `status_bar` / `keyboard` / `export_ops` / `midi_out`），`lib.rs` 只留结构体、`new`、编辑守卫与 `ui()`。新方法写进对应模块，且必须 `pub(crate)` 才能被父模块与兄弟模块调用（私有方法对父模块不可见）。
 
 ## 特性编号（F-ID）
 
@@ -77,7 +82,7 @@ glitcherz/
 - **格式**：`F-001`，三位补零，全局递增，**永不复用、不回收**。下一个号 = 注册表当前最大号 +1。
 - **域标签**（固定 9 个，可多值）：`ENGINE`（实时 / DSP / sequencer / PDC）、`PATCH`（节点图 / 路由 / 自动化 / 控制信号）、`EDIT`（MIDI / 曲线 / 时间轴 / 卷帘）、`MIX`（混音器 / 内建效果器）、`VOICE`（声源：synth / sample / SF2 / drums / modal / pluck / organ / wavetable）、`PLUG`（CLAP / VST3）、`PROJ`（工程文件 / 迁移 / 媒体 / 自动保存）、`IO`（录音 / 导出 / CLI / MCP）、`UI`（跨面板交互规范：快捷键 / 焦点 / 图标）。
 - **写法**：标题 `### F-142 · clip 头裁（EDIT / PROJ，2026-10-26）`；里程碑 `F-142/M1`；spec 头部 `> ID: F-142 · 域: EDIT / PROJ`。
-- **登记**：分配号后先写入 `implementation.md` 的「特性 ID 注册表」，再写 spec / 实现；`implementation.md` 的记录标题必须带 ID。
+- **登记**：分配号后先写入 `implementation.md` 的「特性 ID 注册表」，再写 spec / 实现；`implementation.md` 的记录标题必须带 ID。F-038 之前的旧 spec 多数没有 `> ID:` 头部，编号以注册表与本文件「文档索引」为准，**不回溯补写**。
 - **历史条目**：字母系列（U / W / X / Y / Z / B / I / E / S / M / P / G / R / C / A / SP）保留为别名，不重命名、不回溯编号；新内容一律用 F-ID。
 - **无 spec 的特性**：先补一份最小 spec 再领号——编号与 spec 一一对应。
 
@@ -125,8 +130,8 @@ cargo build --release -p glitcherz-app
 | `.agents/architecture.md` | 架构约定：线程模型、处理图、数据模型 | 动引擎/模型代码前 |
 | `.agents/glossary.md` | 术语表：中英对照 + 文案风格约定 | 写注释/日志/UI 文案、引入新概念前 |
 | `.agents/implementation.md` | 已落地模块的实现要点、协议细节、版本 gotchas；末尾「系列实施补记」收纳自 plan.md 归位的系列记录 | 改现有功能、排查问题时 |
-| `.agents/plan.md` | 路线图、当前状态、未完成项、活跃系列（F-041）、历史系列索引 | 规划下一步、同步进度时 |
-| `.agents/spec/` | 特性 spec：`node-graph.md`（节点图）、`timeline.md`（编曲时间轴）、`editing-model.md`（MIDI 编辑）、`plugin-*.md`（插件宿主）、`sf2-loader.md`、`tempo-meter.md`（U3 拍号 + tempo 曲线）、`control-tracks.md`（U4 控制轨 CC 输出 + U12 曲线编辑：Edit tab · Linear/Smooth）、`roll-multiclip.md`（R 系列：多 clip 卷帘 + 音高曲线）、`effects.md`（内建效果器框架 + 统一参数平滑 + 立体声联动）、`midi-nodes.md`（MIDI 事件处理节点：琶音 / 滑音 / 包络 + 块内事件总线）、`curve-map.md`（曲线归一化 + Curve Map 节点 + pitch 输入口）、`midi-generators.md`（W4/W5 随机化 + strum）、`drum-kit.md`（W1 多采样鼓机）、`lfo.md`（LFO 控制源）、`instrument.md`（内置合成器：多波形 + 滤波器接线）、`autosave.md`（S3a 自动保存 + 崩溃恢复）、`media.md`（S3b 媒体相对路径 + 收集 + 重定位）、`audio-decoding.md`（X 系列：symphonia 解码接入 + WAV 零回归分路）、`dual-audio-input.md`（Z0 双音频输入口 + Ring Mod 样例 + 侧链/Vocoder 前置，已交付）、`sidechain-compressor.md`（Z1 双口压缩器：外部键控检测 + 零回归边界，已交付）、`modal-instrument.md`（B1 模态敲击声源：复旋转子 + 拍频 + 长尾，Mallet / 诵钵，已交付）、`vocoder.md`（Z2 双口 vocoder：16 带分析/合成 + 清浊噪声旁路 + 外部 carrier，已交付）、`pluck-instrument.md`（S1 Karplus-Strong 拨弦声源：延迟线 + 阻尼环路 + note-off 阻尼，已交付）、`organ-instrument.md`（S2 拉杆风琴：9 根 drawbar 共享相位 + 打击泛音 + A/R，已交付）、`wavetable-instrument.md`（S3 波表合成：4 帧锚点音色 + 每八度带限层 + position 插值，已交付）、`cli-commands.md`（S4 CLI 批量命令：驱动既有 `glitcherz-command` 注册表 + 固定退出码 + `--json` 信封，已交付）、`mcp-server.md`（S5 MCP server：`--mcp` stdio JSON-RPC + 6 个工具 + root 沙箱 + 插件默认禁用，已交付）、`clip-data-instances.md`（F-041 clip 与数据分离：数据池 + 实例引用 + 非破坏窗口，设计中）、`curve-port.md`（F-044 聚合 Curve 输入口：每个可控制节点一个黄色口 + 多线扇形展开，已交付）、`editor-view.md`（F-048 Editor 视图修缮：力度柱命中 / 音频尾段播放 / 波形裁剪预览 / 曲线时间轴与目标切换，已交付）、`editor-curve-focus.md`（F-049 Editor 单一画布：curve 焦点并入钢琴卷帘 + 曲线写时增长，已交付）、`platform-keys.md`（F-050 平台键位与提示修缮：macOS `Cmd` 化 + 捏合/中键替代 + 插件默认目录 + 文案，已交付）、`macos-app-bundle.md`（F-051：macOS `.app` 打包 + ad-hoc 签名 + 未签名安装指引，已交付）、`modulator.md`（F-052 Modulator：Ring/AM 合一双口效果器 + depth 连续覆盖 + `ring_mod` alias 迁移，已交付）、`modulator-fm-pm.md`（F-053 Modulator FM/PM 模式：调制延迟线 + 泄漏积分器 + mode 三档，已交付）、`inline-option-buttons.md`（F-054 Patch 内联选项按钮：enum/bool 槽横向按钮排 + compressor 开关上节点，已交付）、`preset.md`（F-055 Patch 预设：单节点原位应用 + 图片段实例化 + `.glzpatch` 格式，设计中）、`flac-export.md`（F-059 FLAC 导出：`flacenc` 流式编码 + 16/24-bit + WAV/FLAC 容器选择，已交付） | 实施对应特性前 |
+| `.agents/plan.md` | 路线图、当前状态、未完成项与候选（PDC 环按需分配）、历史系列索引 | 规划下一步、同步进度时 |
+| `.agents/spec/` | 特性 spec 全量索引（编号与域的权威映射在 `implementation.md`「特性 ID 注册表」，**新增 spec 必须同时补这张表**）：F-001 `audio-decoding.md`、F-002 `audio-track.md`、F-003 `audio-trim.md`、F-004 `autosave.md`、F-005 `cli-commands.md`、F-006 `control-tracks.md`、F-007 `curve-map.md`、F-008 `drum-kit.md`、F-009 `dual-audio-input.md`、F-010 `edit-audition.md`、F-011 `editing-model.md`、F-012 `effects.md`、F-013 `export-audio.md`、F-014 `instrument.md`、F-015 `lfo.md`、F-016 `mcp-server.md`、F-017 `media.md`、F-018 `meter-map.md`、F-019 `midi-generators.md`、F-020 `midi-nodes.md`、F-021 `modal-instrument.md`、F-022 `node-graph.md`、F-023 `organ-instrument.md`、F-024 `pluck-instrument.md`、F-025 `plugin-browser.md`、F-026 `plugin-gui.md`、F-027 `plugin-state.md`、F-028 `recording.md`、F-029 `roll-multiclip.md`、F-030 `sample-player.md`、F-031 `sf2-loader.md`、F-032 `sidechain-compressor.md`、F-033 `snap.md`、F-034 `tempo-meter.md`、F-035 `timeline.md`、F-036 `vocoder.md`、F-037 `wavetable-instrument.md`、F-038 `midi-commands.md`、F-039 `command-vocabulary.md`、F-040 `clipboard.md`、F-041 `clip-data-instances.md`、F-042 `project-trust.md`、F-043 `wavetable-import.md`、F-044 `curve-port.md`、F-045 `snap-granularity.md`、F-046 `clip-data-panel.md`、F-047 `timeline-zoom.md`、F-048 `editor-view.md`、F-049 `editor-curve-focus.md`、F-050 `platform-keys.md`、F-051 `macos-app-bundle.md`、F-052 `modulator.md`、F-053 `modulator-fm-pm.md`、F-054 `inline-option-buttons.md`、F-055 `preset.md`、F-056 `audio-fade.md`、F-057 `timecode.md`、F-058 `midi-output.md`、F-059 `flac-export.md`、F-060 `capacity-budget.md`。参考文档（非特性，在 `.agents/` 根下）：`ref-soundcraft-midi.md`（SoundCraft 的 MIDI 实现对照） | 实施对应特性前 |
 | `docs/` | 用户文档：[`README.md`](docs/README.md) 索引、[`manual.md`](docs/manual.md) 主手册、[`shortcuts.md`](docs/shortcuts.md) 快捷键与手势、[`project-files.md`](docs/project-files.md) 工程文件与磁盘布局 | 改 UI 文案 / 交互 / 文件格式后同步；回答用户"怎么用"时 |
 
 目录约定：`.agents/` 只放 agent / 开发向文档；`docs/` 只放面向用户的文档与 assets 素材（图片、示例工程等），二者不要混放。

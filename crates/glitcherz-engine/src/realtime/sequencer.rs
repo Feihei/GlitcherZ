@@ -411,10 +411,10 @@ pub struct Sequencer {
     clips: Box<[MidiClipTable]>,
     /// Per-control-track clip tables (D15/D17).
     ///
-    /// **Heap-owned, and filled straight into the heap allocation**: at 32
-    /// clips a table is ~17 KB, so 16 tracks inline would be ~278 KB, and
-    /// every `Sequencer` move would be a 278 KB stack copy (debug builds
-    /// overflowed a 1 MB main-thread stack at startup). Note that
+    /// **Heap-owned, and filled straight into the heap allocation**: at 128
+    /// clips a table is ~8 KiB (F-060), so 16 tracks inline would be ~128 KB, and
+    /// every `Sequencer` move would be a 128 KB stack copy (debug builds
+    /// overflowed a 1 MB main-thread stack at startup with the older layout). Note that
     /// `Box::new([...])` is *not* enough — it materialises the whole array on
     /// the stack first and then copies it into the heap, which costs the same
     /// ~550 KB peak. Hence `Box<[T]>` built through a `Vec` (`collect`),
@@ -2314,13 +2314,14 @@ mod tests {
         assert_eq!(seq.step_index(), 1);
     }
 
-    /// D15 revision (2026-10-28): a control track holds 32 clips, not 8.
+    /// D15 revision (2026-10-28), raised again by F-041 M10: a control track
+    /// holds `MAX_TRACK_CLIPS` clips (128 since F-041, 8 before D15).
     ///
     /// Pins both halves of the change: the limit itself, and the fact that the
-    /// whole 17 KB table round-trips through `set_control_clips` (it is now a
-    /// structure-queue payload) with the arrangement end derived from the
-    /// **last** slot — the old 8-slot table would have dropped 24 of them
-    /// silently.
+    /// whole table round-trips through `set_control_clips` (it is a
+    /// structure-queue payload, ~8 KiB since F-060) with the arrangement end
+    /// derived from the **last** slot — the old 8-slot table would have dropped
+    /// 120 of them silently.
     #[test]
     fn control_table_accepts_max_clips() {
         let mut seq = Sequencer::new(SR);

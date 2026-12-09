@@ -42,7 +42,7 @@ use glitcherz_model::{
 };
 
 /// Absolute arrangement ceiling in ticks (U3a). The bound is a **tick** count,
-/// not a bar count: 256 bars at 4/4, 292 at 7/8, 341 at 3/4 — placing content
+/// not a bar count: 1024 bars at 4/4, 1170 at 7/8, 1365 at 3/4 — placing content
 /// is limited by time, not by how the time is grouped.
 const ARRANGEMENT_LIMIT_TICKS: u32 = MAX_ARRANGEMENT_TICKS as u32;
 

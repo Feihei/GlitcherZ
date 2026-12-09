@@ -115,7 +115,7 @@ impl TimeSignature {
 ```
 
 - `TICKS_PER_BAR` 常量**保留**为 `4/4` 的默认值（clip 默认 span、旧测试），所有**读文档**的路径改用派生值；engine 侧加 `Sequencer::bar_ticks` 字段（配套自由函数 `ticks_per_bar_of(num, den)` 做第二份公式，`tick_base_consistency` 对锁），由新命令 `SetTimeSignature{numerator, denominator}` 下发（arrangement 末尾取整 D16 用它）。
-- **排列上限保持绝对 tick 数**：`MAX_ARRANGEMENT_TICKS = 256 × 3840` 不改、也不乘派生值——它是数组/校验的绝对边界。换算成小节数的话，3/4 是 341 小节、7/8 是 292 小节，都还能接受；文案从「256 小节」改成「4/4 下 256 小节的等长上限」，**行为零变化**。
+- **排列上限保持绝对 tick 数**：`MAX_ARRANGEMENT_TICKS`（本 spec 写作时 `256 × 3840`，F-060 起为 `1024 × 3840` = 3 932 160）不改、也不乘派生值——它是数组/校验的绝对边界。按当时的 256 小节上限换算，3/4 是 341 小节、7/8 是 292 小节；F-060 后同样比例放大为 1365 / 1170 小节。文案从「256 小节」改成「4/4 下 256 小节的等长上限」，**行为零变化**（F-060 后文案随之为 1024 小节）。
 - **改拍号后的既有对象停在原 tick**（D8 的直接推论）：loop 端点、marker、clip 结尾不自动吸附/换算，可能因此不再落在大节线上——由用户自己拖，不做隐式移动。UI 只需保证下一次*拖动*时用新网格吸附。
 - `CableDoc { kind: Automation, to: PortRef::TimelineIn, param: AutoParam::Tempo }`。
 - 校验：指向 `TimelineIn` 的线必须是 `Automation`；`AutoParam::Tempo` 只允许出现在 `TimelineIn` 上（`AutoParam` 其它变体不允许指向它）。
