@@ -208,7 +208,8 @@ jobs:
           retention-days: 3
 
   # Single publish point: download every archive, checksum them, compose the
-  # release body from the commit log since the previous tag, create the release.
+  # release body from docs/release-notes/<tag>.md (falling back to the commit
+  # log when that file is missing), create the release.
   publish:
     name: Publish release
     runs-on: ubuntu-latest
@@ -248,13 +249,7 @@ jobs:
           commits() {
             git log --no-merges --pretty='- %s (%h)' "$range" | sed -e 's/\\n/ /g' | cut -c1-160
           }
-          {
-            echo "## Changes"
-            echo
-            echo "$header"
-            echo
-            commits
-            echo
+          release_tail() {
             echo "## Downloads"
             echo
             echo "| Platform | Archive |"
@@ -277,7 +272,39 @@ jobs:
             echo "## License"
             echo
             echo "GlitcherZ is MIT OR Apache-2.0. The bundled Noto Sans SC font subset is under the SIL Open Font License 1.1; both notices ship in \`THIRD-PARTY-NOTICES.md\` inside each archive."
-          } > NOTES.md
+          }
+
+          # Preferred body: the curated notes committed for this tag, at
+          # docs/release-notes/<tag>.md (e.g. docs/release-notes/v0.1.0-preview.2.md).
+          # Its first H1 is dropped because the release title already carries it.
+          # A missing file falls back to the commit log, so a tag never fails here.
+          notes="docs/release-notes/${VERSION}.md"
+          if [ -f "$notes" ]; then
+            echo "Release body: curated notes from $notes"
+            awk 'BEGIN { dropped = 0 }
+                 !dropped && /^# / { dropped = 1; next }
+                 { print }' "$notes" > NOTES.md
+            if ! grep -qx '## Downloads' NOTES.md; then
+              printf '\n' >> NOTES.md
+              release_tail >> NOTES.md
+            fi
+            if [ -n "$prev" ]; then
+              printf '\nFull commit list: [%s...%s](%s/%s/compare/%s...%s)\n' \
+                "$prev" "$VERSION" "${GITHUB_SERVER_URL:-https://github.com}" \
+                "${GITHUB_REPOSITORY:-Feihei/GlitcherZ}" "$prev" "$VERSION" >> NOTES.md
+            fi
+          else
+            echo "::warning::no $notes for $VERSION — falling back to the commit log"
+            {
+              echo "## Changes"
+              echo
+              echo "$header"
+              echo
+              commits
+              echo
+              release_tail
+            } > NOTES.md
+          fi
           cat NOTES.md
 
       - name: Create release and upload assets

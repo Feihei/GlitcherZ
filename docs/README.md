@@ -12,7 +12,7 @@ GlitcherZ 是一款免费、开源的数字音频工作站，支持 Windows / ma
 | [manual.md](manual.md) | 主手册：界面、轨道、编曲、钢琴卷帘、Patch 接线、混音、自动化、插件、录音、导出 |
 | [shortcuts.md](shortcuts.md) | 快捷键与鼠标手势速查（全局 / 时间轴 / 卷帘 / Patch） |
 | [project-files.md](project-files.md) | 工程文件与磁盘布局：`.glz`、`.bak`、`.autosave`、`<name>.media/` |
-| [release-notes-preview.2.md](release-notes-preview.2.md) | 当前预览版（v0.1.0-preview.2）的新增内容、升级注意与已知限制 |
+| [release-notes/v0.1.0-preview.2.md](release-notes/v0.1.0-preview.2.md) | 当前预览版（v0.1.0-preview.2）的新增内容、升级注意与已知限制 |
 
 开发向文档（架构、spec、实现记录）在仓库的 `.agents/` 目录，不在本目录。
 

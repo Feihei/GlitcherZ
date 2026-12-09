@@ -120,6 +120,7 @@ cargo build --release -p glitcherz-app
 | `.github/workflows/release.yml` | push `v*` tag | preflight（tag 与 `[workspace.package] version` 一致性 + fmt/clippy/test）→ 构建 Windows x86_64 / macOS universal `.app` / Linux x86_64 → 单点发布 Release（归档 + `sha256sums.txt`） |
 
 - 发布前**先改 `Cargo.toml` 的 workspace 版本并提交，再打 tag**（`v0.1.0` ↔ `0.1.0`），不一致 preflight 直接失败。
+- Release 正文取自 **`docs/release-notes/<tag>.md`**（如 `docs/release-notes/v0.1.0-preview.2.md`）：首行 H1 会被去掉，末尾自动追加 Downloads / Runtime / License 与提交对比链接；文件缺失时回退成提交列表并打一条 warning。发新版本时先提交这份说明，再打 tag。
 - Linux 二进制在 `ubuntu-22.04` 上构建（glibc 2.35），以兼容更多发行版。
 - 测试 job 先 `cargo build --workspace`：CLAP / VST3 host 单测会从 `target/debug` dlopen fixture cdylib，只跑 `cargo test` 不保证该产物存在。
 
