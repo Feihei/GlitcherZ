@@ -66,3 +66,9 @@ windows-sys = { workspace = true, features = [
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3", features = ["NSView"] }
 objc2-foundation = { version = "0.3", features = ["NSGeometry"] }
+
+# F-062/M4: the Linux plugin-editor container is an X11 child window. Pure
+# Rust (no `unsafe` on our side) and already in the tree through winit /
+# arboard; `shape` is the clipping extension the container mask uses.
+[target.'cfg(target_os = "linux")'.dependencies]
+x11rb = { version = "0.13", features = ["shape"] }

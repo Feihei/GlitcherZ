@@ -1347,6 +1347,7 @@ dependencies = [
  "serde_json",
  "thiserror 2.0.21",
  "windows-sys 0.60.2",
+ "x11rb",
 ]
 
 [[package]]
