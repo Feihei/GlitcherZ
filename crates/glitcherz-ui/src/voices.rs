@@ -72,7 +72,7 @@ impl GlitcherZApp {
                     doc_node,
                     node_id: engine_id,
                     size,
-                    rect: None,
+                    view_id: plugin_window::editor_view_id(doc_node),
                     container,
                     pending_ack: None,
                 });
@@ -82,6 +82,49 @@ impl GlitcherZApp {
                 self.set_message(format!("Plugin editor unavailable: {err}"));
                 // Container dropped here — the plugin never attached to it.
             }
+        }
+    }
+
+    /// Places (or hides) the embedded plugin editor for this pass, from the
+    /// `EmbeddedView` report egui produced in `output_hook` (F-062).
+    ///
+    /// Absence from the list is the only hide signal: the panel places the
+    /// view only while the header is open on the current target, so tab-away,
+    /// a collapsed header and a scrolled-out editor all arrive here as
+    /// "missing". The visible rect is already clipped by the panel's clip
+    /// rect, and `view_input_and_paint_areas` is the part other layers (menus,
+    /// modals, tooltips) do not cover — a Win32 window region takes both.
+    pub(crate) fn sync_plugin_editor_view(
+        &mut self,
+        output: &egui::PlatformOutput,
+        pixels_per_point: f32,
+    ) {
+        let ack = {
+            let Some(editor) = self.plugin_editor.as_mut() else {
+                return;
+            };
+            let view = output
+                .embedded_views
+                .iter()
+                .find(|view| view.id == editor.view_id);
+            let Some(view) = view else {
+                // Off screen this pass (or not laid out yet): hide, keep alive.
+                editor.container.hide();
+                return;
+            };
+            editor.container.apply_embedded_view(
+                view.visible,
+                &view.view_input_and_paint_areas(),
+                pixels_per_point,
+            );
+            // The view's size request is only acknowledged once the container
+            // actually sits at the new size (spec `plugin-gui.md` §9).
+            editor.pending_ack.take().map(|size| (editor.node_id, size))
+        };
+        if let Some((node_id, size)) = ack
+            && let Some(PluginGuard::Vst3(g)) = self.guard_by_engine_id(node_id)
+        {
+            g.ack_editor_size(size);
         }
     }
 

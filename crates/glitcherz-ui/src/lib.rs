@@ -1326,10 +1326,11 @@ struct PluginEditor {
     /// Desired editor size in egui points (initial = plugin-reported size;
     /// updated by the plugin's request_resize).
     size: (f32, f32),
-    /// Last frame's editor rect (egui points, screen coordinates) — where
-    /// the container window must be placed. `None` until the synth panel
-    /// lays the editor area out (or when the view is away).
-    rect: Option<egui::Rect>,
+    /// `egui::EmbeddedView` id of this editor's placeholder (F-062 D3):
+    /// stable per document node, looked up in
+    /// `PlatformOutput::embedded_views` each frame to learn where the
+    /// container belongs.
+    view_id: egui::Id,
     /// Native container window (dropped = destroyed; only after the plugin
     /// editor itself is closed).
     container: plugin_window::PluginWindowContainer,
@@ -2705,6 +2706,15 @@ impl eframe::App for GlitcherZApp {
         }
     }
 
+    // eframe 0.38: the pass's `PlatformOutput` is only complete after the pass
+    // (`embedded_views` is filled in `end_pass`), and `Context::output` reads
+    // the in-progress one — so the plugin editor's geometry is applied here,
+    // right after the pass and before eframe paints (F-062; this hook is what
+    // eframe documents for exactly this job).
+    fn output_hook(&mut self, ctx: &egui::Context, output: &mut eframe::egui::FullOutput) {
+        self.sync_plugin_editor_view(&output.platform_output, ctx.pixels_per_point());
+    }
+
     // eframe 0.36: the App trait entry point changed from update(ctx) to ui(&mut Ui);
     // top/bottom panels act directly on the root Ui, and the remaining space is the central
     // region.
@@ -3004,28 +3014,7 @@ impl eframe::App for GlitcherZApp {
         }
         // The view's size request is only acknowledged after the container
         // has been moved to it (the host half of the VST3 resize
-        // handshake).
-        let mut ack_resize: Option<(u64, glitcherz_vst3_host::ViewSize)> = None;
-        if let Some(editor) = self.plugin_editor.as_mut() {
-            if self.view != MainView::Inspector {
-                // D9: tab-away only hides; returning to the synth tab
-                // shows the container again via reposition's
-                // SWP_SHOWWINDOW.
-                editor.container.hide();
-            } else if let Some(rect) = editor.rect {
-                editor
-                    .container
-                    .reposition_screen_rect(frame, rect, ui.ctx().pixels_per_point());
-                if let Some(size) = editor.pending_ack.take() {
-                    ack_resize = Some((editor.node_id, size));
-                }
-            }
-        }
-        if let Some((node_id, size)) = ack_resize
-            && let Some(PluginGuard::Vst3(g)) = self.guard_by_engine_id(node_id)
-        {
-            g.ack_editor_size(size);
-        }
+        // handshake) — that happens in `output_hook` now (F-062).
 
         // U9 E3: the plugin popup draws above every panel and reports a pick
         // (it creates the node with its final source, spec D1).

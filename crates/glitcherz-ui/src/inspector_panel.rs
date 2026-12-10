@@ -89,18 +89,21 @@ impl GlitcherZApp {
                 self.midi_fx_params(ui, id);
                 return;
             }
-            // Embedded plugin editor (spec `plugin-gui.md` §4): CLAP
-            // instruments only (v1). A collapsing header owns the toggle —
-            // its triangle sits on a row of its own **above** the reserved
-            // GUI rect, so the native container window (which always paints
-            // on top of egui) can never cover the control that opened it.
-            // The framed area reserves layout space whose rect drives the
-            // native container window position.
-            // Deliberately **outside** the ScrollArea: a native child
-            // window cannot be clipped by egui, so a scrolling editor
-            // would smear over neighbouring UI (ghosting) — the editor
-            // stays pinned at the top and only the parameter stack below
-            // scrolls.
+            // Embedded plugin editor (spec `plugin-gui.md` §4, geometry in
+            // `embedded-view.md` F-062): CLAP instruments only (v1). A
+            // collapsing header owns the toggle — its triangle sits on a row
+            // of its own **above** the reserved GUI rect, so the native
+            // container window (which always paints on top of egui) can never
+            // cover the control that opened it.
+            // The framed area holds an `EmbeddedView` placeholder: it reserves
+            // the layout space, and after the pass egui reports where it
+            // ended up (clipped by the panel's clip rect) plus the parts other
+            // layers paint over it — the frame tail turns that into the
+            // container's position and window region.
+            // The editor still sits **outside** the ScrollArea: F-062 lifted
+            // the "cannot be clipped" objection, but keeping the editor pinned
+            // at the top with only the parameter stack scrolling is a layout
+            // decision of its own (spec §8 non-goal).
             // `open(Some(..))` makes `editor_user_open` the single source of
             // truth: egui would otherwise remember the open state itself and
             // fight the "plugin closed its own GUI" path (which clears the
@@ -117,15 +120,15 @@ impl GlitcherZApp {
                         if let Some(editor) = self.plugin_editor.as_mut()
                             && Some(editor.doc_node) == target
                         {
+                            let view_id = editor.view_id;
+                            let desired =
+                                egui::vec2(editor.size.0.max(1.0), editor.size.1.max(1.0));
                             egui::Frame::group(ui.style()).show(ui, |ui| {
-                                let (rect, _) = ui.allocate_exact_size(
-                                    egui::vec2(
-                                        editor.size.0.max(1.0),
-                                        editor.size.1.max(1.0),
-                                    ),
-                                    egui::Sense::hover(),
+                                ui.add(
+                                    egui::EmbeddedView::new(view_id)
+                                        .above()
+                                        .size(desired),
                                 );
-                                editor.rect = Some(rect);
                             });
                         }
                     });
