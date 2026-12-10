@@ -396,7 +396,7 @@ Spec：`spec/capacity-budget.md`（D1–D11 + 实测表）。
 - **不做**：拍号变化点扩容（`SetMeterMarkers` 内联 `[MeterSeg; 65]` 随命令队列常驻，正解是改走 structure queue）、每 clip 音符上限（引擎侧早已无硬上限）。
 - **门禁**：每个 T 一批 commit；`size_of` 探针改成的预算断言挡住「把曲线改回定长」「往 `ExecPlan` 再塞一张 `[_; 128]` 表」这类膨胀。
 
-## egui 0.38 升级（V1 已交付 2026-12-10；V2 = F-062）
+## egui 0.38 升级（V1–V4 已交付 2026-12-10；V2–V4 = F-062）
 
 用户诉求：评估升级到 egui / eframe 0.38 对本项目有什么收益。
 
@@ -424,6 +424,7 @@ Spec：`spec/capacity-budget.md`（D1–D11 + 实测表）。
 - **V1（框架升级）**：**已交付 2026-12-10** —— 版本号 + `rust-version` + 开窗口核对，`fmt` / `check` / `test` / `clippy` 四条门禁全绿（`clippy` 先撞上既有 lint 债，已由独立 chore 清掉，见下方「状态」）。
 - **V2（EmbeddedView 接入，已立项 F-062 `spec/embedded-view.md`）**：先做 Windows 等价替换（用 `visible` 驱动 `SetWindowPos`、被裁就收边、缺席就隐藏），再用 `view_input_and_paint_areas` + `SetWindowRgn` 让弹窗压住的部分被挖掉；「编辑器不进 `ScrollArea`」只是解除了禁令，是否搬进去另议。`plugin_window.rs` 的 `unsafe` 面缩小但不为零（`SetWindowPos` / `SetWindowRgn` / `DestroyWindow` 仍在）。
 - **V3（macOS 后端）**：**已落地 2026-12-10**，仅编译验证；`NSView` 容器 + 坐标翻转，细节见下方「状态」。
+- **V4（Linux / X11 后端）**：**已落地 2026-12-10**，仅编译验证；X11 子窗口 + SHAPE 裁剪，并顺带修掉 CLAP / VST3 宿主层的平台硬编码（否则 macOS / Linux 的容器都白搭），细节见下方「状态」。
 
 **已确认**：`embedded_views` 的矩形是 client 相对坐标（0.37 那次因为多减 `ClientToScreen` 原点而整体上移一个标题栏，这次没有再犯），直接 `rect * ppp` 即可。
 
@@ -431,7 +432,9 @@ Spec：`spec/capacity-budget.md`（D1–D11 + 实测表）。
 
 - **lint 债已清（2026-12-10，独立 chore 提交）**：工具链 1.100 把 `collapsible_if` 扩到 let-chain，暴露 63 处**与升级无关的既有**告警（`collapsible_if` 58 + `chunks_exact_to_as_chunks` 3 + `manual_is_multiple_of` 2；ui 38 / engine 18 / model 2 / fixture 5）。用 `cargo clippy --fix --workspace --all-targets` 机械折叠成 `if let A && let B`（语义等价、无分配），清完复跑 44 个测试二进制 / 1 551 passed / 0 failed，与清之前逐项一致。三条门禁现在全绿。
 - **V2 已交付 M1 + M2（F-062，2026-12-10）**：设计见 `spec/embedded-view.md`（D1–D10），实现要点见 `implementation.md`「F-062」。面板改成 `ui.add(EmbeddedView::new(id).above().size(..))`，几何在 `eframe::App::output_hook` 里应用（`embedded_views` 只在 `end_pass` 生成，`ui()` 中途读恒为空），缺席即隐藏，遮挡用 `view_input_and_paint_areas` + `SetWindowRgn` 挖掉；`PluginEditor.rect` 字段删除。**2026-12-10 用户用真实插件实测无异常**。
-- **V3 已落地（F-062/M3，2026-12-10）**：macOS 后端 = 裸 `NSView` 子视图（`addSubview` 到 content view），`apply_embedded_view` 做 `setFrame:` + `setHidden:`，按 `parent.isFlipped()` 换算 egui 的左上原点；`main_window_handle` 补 `RawWindowHandle::AppKit` 分支。**只有编译门禁**（`cargo check` / `clippy -D warnings --target aarch64-apple-darwin` 全绿），没有 Mac 真机可测，翻转坐标与 Retina 缩放是最可能的出错点（见 spec §8）。X11 仍未做。
+- **V3 已落地（F-062/M3，2026-12-10）**：macOS 后端 = 裸 `NSView` 子视图（`addSubview` 到 content view），`apply_embedded_view` 做 `setFrame:` + `setHidden:`，按 `parent.isFlipped()` 换算 egui 的左上原点；`main_window_handle` 补 `RawWindowHandle::AppKit` 分支。**只有编译门禁**（`cargo check` / `clippy -D warnings --target aarch64-apple-darwin` 全绿），没有 Mac 真机可测，翻转坐标与 Retina 缩放是最可能的出错点（见 spec §8）。
+- **V4 已落地（F-062/M4，2026-12-10）**：Linux 后端 = 未映射的 X11 子窗口（`create_window` 到 winit 窗口，depth / visual `CopyFromParent`、背景 `None`），`apply_embedded_view` = `configure_window` + `map_window`，`mask` 走 SHAPE 扩展（bounding + input 两种形状，缺失则降级为只按 `visible` 收边）；单位与 Windows 同（`rect * ppp`），**与 macOS 相反**；宿主开自己的 X 连接（X 资源是 server 全局的），`main_window_handle` 补 `Xlib` / `Xcb` 分支。**只有编译门禁**（`cargo clippy --workspace --all-targets --target x86_64-unknown-linux-gnu -- -D warnings` 全绿，`alsa-sys` 的 pkg-config 用假 wrapper 顶过去），Wayland 原生会话明确不嵌（没有 XID）。
+- **V4 顺带修掉的宿主层硬编码（重要）**：CLAP 宿主原本无条件 `GuiApiType::WIN32` + `Window::from_win32_hwnd`，而 `clap_window` 自带 **api 字符串**、插件按它解释句柄；VST3 宿主原本无条件 `kPlatformTypeHWND`。也就是说 **M3 交付时 macOS 其实还开不了插件 GUI**——容器有了，握手却还在说 Win32。现在两者都按平台取值（`default_for_current_platform()` / `HWND` · `NSView` · `X11EmbedWindowID`），两个 fixture 改成按本平台应答，三平台协议测试保持绿。
 - 原 `spec/plugin-gui.md` §12 草案已整体搬入该 spec，那里只留指针。
 
 ## 历史系列索引

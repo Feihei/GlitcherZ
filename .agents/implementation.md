@@ -84,7 +84,7 @@
 | F-059 | FLAC 导出（无损压缩容器 + 流式编码） | IO / UI | `flac-export.md` | M1–M3 ✅ |
 | F-060 | 容量预算（曲线锚点 / 小节 / pending offs / 节点与接线） | ENGINE / MODEL / EDIT / PATCH | `capacity-budget.md` | T1 / T2 ✅ |
 | F-061 | clip 窗口跟随的软上限（内容自由写入 + 邻居上限 + `midi.notes_paste`） | EDIT / PROJ / UI | `clip-window-cap.md` | M1–M3 ✅ |
-| F-062 | 插件编辑器接入 `egui::EmbeddedView`（几何/可见性交给 egui，Win32 region 裁剪，macOS `NSView` 容器） | PLUG / UI | `embedded-view.md` | M1–M3 ✅（macOS 仅编译验证） |
+| F-062 | 插件编辑器接入 `egui::EmbeddedView`（几何/可见性交给 egui，Win32 region 裁剪，macOS `NSView` 容器，Linux X11 子窗口 + SHAPE，宿主层按平台握手） | PLUG / UI | `embedded-view.md` | M1–M4 ✅（macOS / Linux 仅编译验证） |
 
 > 无独立 spec 的历史条目（transport / 文件管理 U2 / U10 / U14 / I 系列 / B2 / W3a–c 等）保留字母别名，不做回溯编号；新特性一律先写 spec 再领号。
 
@@ -1614,7 +1614,9 @@ egui 0.37 把 NotoEmoji 与 emoji-icon-font 挪进了 `monochrome_emoji_fonts` f
 
 #### F-062/M3 · macOS `NSView` 后端（2026-12-10）
 
-容器在 macOS 上换成一个裸 `NSView`：`MainThreadMarker::new()`（拿不到就 `NotMainThread`，AppKit 视图是主线程独占）→ `NSView::initWithFrame` → `parent.addSubview` → 交给插件的仍是 `raw_handle()` 那一个指针（CLAP `set_parent` / VST3 `attached` 在 macOS 上要的就是 `NSView*`，宿主层零改动）。`main_window_handle` 补了 `RawWindowHandle::AppKit(ns_view)` 分支——顺带发现它的 `as_ptr()` 已经就是 `*mut c_void`，多余的 cast 会被 clippy 的 `unnecessary_cast` 挡下。
+容器在 macOS 上换成一个裸 `NSView`：`MainThreadMarker::new()`（拿不到就 `NotMainThread`，AppKit 视图是主线程独占）→ `NSView::initWithFrame` → `parent.addSubview` → 交给插件的仍是 `raw_handle()` 那一个指针（CLAP `set_parent` / VST3 `attached` 在 macOS 上要的就是 `NSView*`）。`main_window_handle` 补了 `RawWindowHandle::AppKit(ns_view)` 分支——顺带发现它的 `as_ptr()` 已经就是 `*mut c_void`，多余的 cast 会被 clippy 的 `unnecessary_cast` 挡下。
+
+> 更正：M3 交付时写过「宿主层零改动」，**这是错的**——CLAP 的 `clap_window` 自带 api 字符串、VST3 要的是 `kPlatformTypeNSView`，宿主当时还在说 Win32，macOS 上其实开不了插件 GUI。修正在 M4，见下。
 
 几何映射三件事：
 
@@ -1627,6 +1629,25 @@ egui 0.37 把 NotoEmoji 与 emoji-icon-font 挪进了 `monochrome_emoji_fonts` f
 `Cargo.toml` 新增 `[target.'cfg(target_os = "macos")'.dependencies]`：`objc2` 0.6（树里已有 0.6.5）、`objc2-app-kit` 0.3（feature `NSView`）、`objc2-foundation` 0.3（feature `NSGeometry`，`NSRect`/`NSPoint`/`NSSize` 是 `CGRect`/`CGPoint`/`CGSize` 的别名，直接用 NS 名字，`CG*` 不从根导出）。
 
 **验证只有编译门禁**（没有 Mac 真机）：`rustup target add aarch64-apple-darwin` 之后 `cargo check --workspace --all-targets --target aarch64-apple-darwin` 与 `cargo clippy -p glitcherz-ui --all-targets --target aarch64-apple-darwin -- -D warnings` 全绿；Windows 侧三条门禁不受影响（45 个二进制 / 1 556 passed / 0 failed）。真机要验的是坐标翻转（错了编辑器会跑到面板另一头）与 Retina 尺寸（错了会大一倍），已写进 spec §7。
+
+#### F-062/M4 · Linux / X11 后端 + 宿主层平台握手（2026-12-10）
+
+容器在 Linux 上是一个**未映射的 X11 子窗口**：`x11rb::connect(None)` 开宿主自己的连接（X 资源是 server 全局的，winit 给的 XID 在这条连接上同样有效，于是不必共享 winit 的事件循环）→ `generate_id` → `create_window`（depth / visual 都 `CopyFromParent`、class `INPUT_OUTPUT`、`background_pixmap = None` 免得 expose 时闪一下）。交给插件的仍是 `raw_handle()`（一个 XID，CLAP / VST3 在 Linux 上要的就是它）。
+
+几何与裁剪：
+
+1. **单位与 Windows 同、与 macOS 相反**：X 的窗口坐标是物理像素，`rect * ppp`（Xft.dpi 给出非整数缩放时按边取整）。
+2. **可见性 = map / unmap**：先 `configure_window` 再 `map_window`（顺序反了会在旧位置闪一帧）；`visible` 退化成零面积 → `unmap_window`，并把 `placed` / `mask` 一起清掉，保证下一帧无条件重新 map。
+3. **裁剪走 SHAPE**：`mask` 换算成窗口本地像素后同时设 **bounding**（绘制）与 **input**（命中）两种形状——对应 Win32 window region「一个形状管两件事」；空 / 覆盖全窗口 → `ShapeMask(source = None)` 复位。cookie 直接丢弃不 `check`：扩展缺失或服务端报错只会让容器不被裁剪，不会失败整帧；同时把 `shape_ok` 置 false 并打一条 warning，之后不再发请求。
+4. **no-op 短路**与 Windows 同构：`placed` + `mask` 指纹都没变就整帧跳过，避免每帧 `configure / map / shape` 打断插件侧拖动。
+
+`main_window_handle` 补 `RawWindowHandle::Xlib`（`window: c_ulong`）与 `Xcb`（`window: NonZeroU32`）两个分支；Wayland 原生会话下两者都拿不到 → `None` → UI 报「需要原生父窗口」，不做原生 Wayland 嵌入（Linux 上 VST3 / CLAP 的嵌入契约本来就只有 X11）。`Cargo.toml` 新增 `[target.'cfg(target_os = "linux")'.dependencies] x11rb = { version = "0.13", features = ["shape"] }`——树里本来就有 0.13.2（winit / arboard），只多一个 `shape` feature，且 `x11rb` 是安全 Rust，没有扩大 `unsafe` 边界。
+
+**顺带修掉的宿主层平台硬编码**：CLAP 宿主原本无条件 `GuiApiType::WIN32` + `Window::from_win32_hwnd`，而 `clap_window` 自带 **api 字符串**（`win32` / `cocoa` / `x11`），插件按它解释句柄——macOS / Linux 上 `is_api_supported` 直接返回 false；VST3 宿主原本无条件问 `kPlatformTypeHWND`。现在 CLAP 走 `GuiApiType::default_for_current_platform()`（`None` → `GuiUnsupportedApi`）+ 按 api 选 `Window::from_win32_hwnd` / `from_cocoa_nsview` / `from_x11_handle`，VST3 走 `editor_platform_type()`（`HWND` / `NSView` / `X11EmbedWindowID`）。两个 fixture（`glitcherz-test-plugin` 的 `is_api_supported` / `get_preferred_api`、`glitcherz-test-vst3` 的 `isPlatformTypeSupported`）同步改成「按本平台应答」，否则三平台 CI 的协议测试会在 Linux / macOS 上红。
+
+**已知未处理（要真机）**：X 的焦点是显式模型，宿主不替插件 `SetInputFocus`，键盘输入可能需要先点一下插件视图；macOS 侧 `set_scale` 仍被无条件调用（Cocoa 按 clack 文档不该调）、插件报回的尺寸仍按 `ppp` 折成 points（Cocoa 是逻辑尺寸）。两条都写进了 spec §8。
+
+**验证只有编译门禁**：`cargo clippy --workspace --all-targets --target x86_64-unknown-linux-gnu -- -D warnings` 与 `--target aarch64-apple-darwin` 双双全绿（Linux 侧 `alsa-sys` 的 pkg-config 用一个假 wrapper 顶过去——`cargo check` 不链接）；Windows 侧 fmt / clippy / test 全绿。
 
 ## 系列实施补记与交互打磨
 

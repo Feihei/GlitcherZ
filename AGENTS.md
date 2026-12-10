@@ -64,7 +64,7 @@ glitcherz/
 - **提交信息格式**：`<type>(<scope>): <summary>`，type 用 `feat` / `fix` / `docs` / `refactor` / `test` / `chore`，summary 用英文祈使句；正文用要点列表说明 why。历史中文提交不回溯。
 - `cargo clippy -- -D warnings` 必须零警告。
 - `cargo fmt` 格式化所有代码。
-- 禁止 `unsafe`，除非：模块顶部有 `// SAFETY:` 注释 + 理由 + 测试。当前允许的边界：`glitcherz-clap-host` / `glitcherz-vst3-host` 的插件绑定层，以及 `glitcherz-ui` 的 `plugin_window` 模块（Win32 `HWND` / AppKit `NSView` 容器，spec `embedded-view.md` F-062）。
+- 禁止 `unsafe`，除非：模块顶部有 `// SAFETY:` 注释 + 理由 + 测试。当前允许的边界：`glitcherz-clap-host` / `glitcherz-vst3-host` 的插件绑定层，以及 `glitcherz-ui` 的 `plugin_window` 模块（Win32 `HWND` / AppKit `NSView` / X11 子窗口容器，spec `embedded-view.md` F-062；X11 走 `x11rb`，是安全 Rust，不占 `unsafe` 名额）。
 - 浮点数统一使用 `f32`（音频路径）/ `f64`（UI 与时间计算），转换点集中在 `glitcherz-engine::convert`。
 - 错误处理：应用层用 `thiserror` 定义错误枚举，不使用 `anyhow` 跨 crate 边界。
 - **UI 层不得直接修改 model**：两种等价路径，都记录 undo——
