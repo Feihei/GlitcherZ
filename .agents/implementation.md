@@ -15,7 +15,7 @@
 - **录音与 headless I/O**：录音、导出、Preferences、CLI、MCP
 - **框架升级与 gotchas**：依赖版本契约、egui 升级、跨平台构建
 - **系列实施补记与交互打磨**：2026-11-11 自 plan.md 归位的系列记录、I 系列
-- **特性 ID 注册表**：`F-001`–`F-061`（新特性先登记再实现）
+- **特性 ID 注册表**：`F-001`–`F-062`（新特性先登记再实现）
 
 ## 特性 ID 注册表
 
@@ -84,6 +84,7 @@
 | F-059 | FLAC 导出（无损压缩容器 + 流式编码） | IO / UI | `flac-export.md` | M1–M3 ✅ |
 | F-060 | 容量预算（曲线锚点 / 小节 / pending offs / 节点与接线） | ENGINE / MODEL / EDIT / PATCH | `capacity-budget.md` | T1 / T2 ✅ |
 | F-061 | clip 窗口跟随的软上限（内容自由写入 + 邻居上限 + `midi.notes_paste`） | EDIT / PROJ / UI | `clip-window-cap.md` | M1–M3 ✅ |
+| F-062 | 插件编辑器接入 `egui::EmbeddedView`（几何/可见性交给 egui，Win32 region 裁剪） | PLUG / UI | `embedded-view.md` | M1–M2 ✅ |
 
 > 无独立 spec 的历史条目（transport / 文件管理 U2 / U10 / U14 / I 系列 / B2 / W3a–c 等）保留字母别名，不做回溯编号；新特性一律先写 spec 再领号。
 
@@ -1589,7 +1590,25 @@ egui 0.37 把 NotoEmoji 与 emoji-icon-font 挪进了 `monochrome_emoji_fonts` f
 
 **门禁状态**：fmt / check / test 全绿。`clippy --workspace --all-targets -- -D warnings` 起初是红的，但**与升级无关**——工具链换到 1.100（后为 1.100.1）后暴露 63 处**升级前就存在**的告警：`collapsible_if` 扩到 let-chain（58 处）、`chunks_exact_to_as_chunks`（3）、`manual_is_multiple_of`（2）；分布 `glitcherz-ui` 38 / `glitcherz-engine` 18（6 处在 `realtime/block.rs`、7 处在 `realtime/reverb.rs`）/ `glitcherz-model` 2 / 两个 test fixture 5。判据是本次升级**没有碰任何 `.rs`**（当时 `git status` 只有 `Cargo.toml` / `Cargo.lock` / `.agents/`）。这 63 处已由独立 chore 提交清掉：`cargo clippy --fix --workspace --all-targets` 机械折叠成 `if let A && let B`（语义等价、无分配，RT 路径同样安全），清完复跑全量测试仍是 **44 个二进制 / 1 551 passed / 0 failed**，与升级前逐项一致。
 
-**0.38 带来、本仓库暂未使用的项**：`egui::EmbeddedView`（迁移设计见 `spec/plugin-gui.md` §12，即 `plan.md` 候选里的 V2）、`ViewportInfo::monitor_refresh_rate`（`repaint_tick` 仍是 50 ms 固定节拍）、`Ui::resize_line_stroke`、`LayoutSection::wrap_indent`。
+**0.38 带来、本仓库暂未使用的项**：`ViewportInfo::monitor_refresh_rate`（`repaint_tick` 仍是 50 ms 固定节拍）、`Ui::resize_line_stroke`、`LayoutSection::wrap_indent`。`egui::EmbeddedView` 已由 F-062 接入，见下一节。
+
+### F-062 · 插件编辑器接入 EmbeddedView（2026-12-10）
+
+设计见 `spec/embedded-view.md`（D1–D10）。落地范围 M1 + M2：几何来源从「面板自己 `allocate_exact_size` 再把矩形塞进 `PluginEditor.rect`」换成 egui 的 `EmbeddedView` 契约；容器窗口仍是独立的 `STATIC` 子窗口（插件 GUI 只能由插件自己画）。
+
+**放置侧**（`inspector_panel.rs`）：`egui::Frame::group` 里的 `allocate_exact_size` 换成 `ui.add(EmbeddedView::new(editor.view_id).above().size(desired))`。`.above()` 不是默认值而是结论：`Below` 要靠 `Shape::Clear` 把 rect 清成透明、让下层视图透出，glow 是不透明 GL surface，走不通。id 用 `Id::unique(("plugin_editor_view", doc_node))`（0.38 起 `Id::new` 已 deprecated，改用 `Id::unique`），存在 `PluginEditor.view_id` 里——`PluginEditor.rect` 字段随之删除。
+
+**应用侧**（`eframe::App::output_hook` → `voices.rs::sync_plugin_editor_view`）：**这是本次最关键的发现**。`embedded_views` 是在 `Context::end_pass` 里算好、写进 `PlatformOutput` 的，而 `Context::output` 读的是**本轮进行中**的那份，所以 `ui()` 中途读恒为空（实测：同一 pass 里先 `ui.add(EmbeddedView)` 再 `ctx.output(...)` 读到 0，pass 结束后 `FullOutput.platform_output` 里才有）。eframe 的文档为此准备了 `App::output_hook(&mut self, ctx, &mut FullOutput)`——pass 结束后、eframe 处理命令与绘制之前调用，正是「放置 embedded view」的位置。附带好处：几何**不再晚一帧**，且不用把 `eframe::Frame` 再传一遍。VST3 的 `ack_editor_size`（`pending_ack`）也一并搬到这里，容器贴到新尺寸后立刻 ack。
+
+**隐藏规则**：`embedded_views` 里查不到 `view_id` 就是隐藏——原来手写的 `if self.view != MainView::Inspector { hide() }` 删掉。tab 切走、折叠头收起、面板被裁都表现为「本轮没画这个 view」。**可见矩形**用 `view.visible`（已按 `Ui` 的 `clip_rect` 裁过并按物理像素取整）：面板窄到放不下编辑器时容器跟着收缩，不再整块盖出去。
+
+**裁剪形状**（`plugin_window.rs::apply_region`）：用 `view_input_and_paint_areas()`——egui 文档点名 Win32 window region 就是这种「一个形状同时管绘制与命中」的情形。块数 = 被上层窗口/弹窗/模态压住的区域数，`CreateRectRgn` + `CombineRgn(RGN_OR)` 合成后 `SetWindowRgn` 移交所有权，中间 region 逐个 `DeleteObject`；空或恰好整块 → `SetWindowRgn(hwnd, null, TRUE)` 复位。`placed` 的 no-op 短路保留，另加 `mask` 指纹（`DefaultHasher` 对窗口本地像素矩形列表取 u64），`(rect, mask)` 都不变才跳过——只改 mask 时不动 `SetWindowPos`，避免 `WM_WINDOWPOSCHANGED` 洪水打断插件侧拖动。
+
+**坑**：`GetWindowRgn` 在这台机器上「窗口没有 region」时返回 **0（ERROR）** 而不是文档写的 `NULLREGION(1)`（P/Invoke 实测：新建窗口 0、设过 region 后 2/3、复位后又是 0）。测试因此不依赖返回码，改判 `GetRgnBox` 是否为空盒。
+
+**测试**：`crates/glitcherz-ui/tests/embedded_view.rs` 4 条（布局矩形 = `visible`、裁剪后只报可见条、不画就缺席、`ctx.output` 中途为空而 pass 结束后才有）；`plugin_window.rs` 新增 `container_applies_embedded_view_geometry`（无 mask → 无 region；半遮 → 简单 region 且盒 = 窗口本地坐标；整块遮 → 复位；零高 → `IsWindowVisible == 0`）。
+
+**门禁**：`cargo fmt --all`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace` 全绿（45 个测试二进制 / **1 556 passed / 0 failed**，比 V1 的 1 551 多出 5 条新用例）。真实窗口只做到「启动 / 切 Timeline·Patch·Inspector / 退出无异常」——本机没装任何 CLAP/VST3 插件（`Common Files\CLAP` 不存在），`test-plugin` 的 GUI 是假的（不开真窗口），所以 **Dexed 实测清单仍未做**，`§7` 里那条留待有插件的机器。
 
 ## 系列实施补记与交互打磨
 

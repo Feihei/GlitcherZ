@@ -39,7 +39,7 @@
 - [x] **Modulator（F-052，2026-11-29 交付）**：Z0 Ring Mod 升级为 Ring/AM 合一的 `Modulator`（`depth` 连续覆盖两端），serde alias `ring_mod` 保旧工程；**不做**五合一综合 modulator 节点（ring/AM 与 FM/phase/vocoder 状态与参数集异构；FM/phase 若做须另立项）——见 `spec/modulator.md`。
 - [x] **Modulator FM/PM（F-053，2026-11-29 交付）**：F-052 排除的 FM / PM 并入 Modulator（`mode` 三档：Ring/AM / FM / PM），物理实现 = 调制延迟线（`ModDelayLine` 复用），FM 用泄漏积分器（τ 250 ms，勘误：取代 DC blocker + 纯积分）；`depth` 跨模式复用为延迟摆幅；mode 0 与 F-052 逐样本一致（零回归）——见 `spec/modulator-fm-pm.md`。
 - [x] **Patch 内联选项按钮（F-054，2026-11-29 交付）**：patch 视图 inline 行的 enum 槽渲染为横向按钮排（mode 三按钮）、bool 槽渲染为 Off/On 按钮，`stereo_link` / `sidechain` 补 inline flag 上节点；点击走既有 `SetInlineParam` 路径（undo 与 Inspector 自动一致）——见 `spec/inline-option-buttons.md`。
-- [ ] **egui 0.38 升级（候选，未领号；V1 已交付 2026-12-10，V2 待做）**：0.37 → 0.38 的 API 破坏面在本仓库约等于零（`ColorImage` / `compact_menu_style` 全仓未用；`CollapsingHeader` 改收 atoms，`&str`/`String` 由 `IntoAtoms` 覆盖；feature 名一个没变；MSRV 仍是 1.95），工作量集中在**视觉回归**——`Grid` 默认带 `cell_margin` 内边距与斑马纹（16 处）、单行 `TextEdit` 默认垂直居中。真正值钱的是 `egui::EmbeddedView`：它把「原生视图占位 → 裁剪后的可见矩形 → 不可见即隐藏」变成 egui 的契约，正对 `plugin_window.rs` 那套手写 Win32 容器，也是 `spec/plugin-gui.md` D3（NSView / X11 后补）最便宜的路径。建议 V1 框架升级单独一步、V2 EmbeddedView 接入再单独立项。详见下方小节与 `spec/plugin-gui.md` §12。
+- [ ] **egui 0.38 升级（V1 已交付 2026-12-10；V2 = F-062 进行中）**：0.37 → 0.38 的 API 破坏面在本仓库约等于零（`ColorImage` / `compact_menu_style` 全仓未用；`CollapsingHeader` 改收 atoms，`&str`/`String` 由 `IntoAtoms` 覆盖；feature 名一个没变；MSRV 仍是 1.95），工作量集中在**视觉回归**——`Grid` 默认带 `cell_margin` 内边距与斑马纹（16 处）、单行 `TextEdit` 默认垂直居中。真正值钱的是 `egui::EmbeddedView`：它把「原生视图占位 → 裁剪后的可见矩形 → 不可见即隐藏」变成 egui 的契约，正对 `plugin_window.rs` 那套手写 Win32 容器，也是 `spec/plugin-gui.md` D3（NSView / X11 后补）最便宜的路径。建议 V1 框架升级单独一步、V2 EmbeddedView 接入再单独立项。详见下方小节与 `spec/embedded-view.md`（F-062）。
 - [x] **Patch 预设（F-055，2026-12-04 已立项，M1–M4 2026-12-06 交付）**：统一图片段格式（`.glzpatch`）：单节点预设原位应用（保留 `node_id` / 连线 / 自动化），多节点链复用 F-040 集群安装；`presets/patch/` 预设库菜单 + 命名保存弹窗 + 管理模态（重命名 / 删除 / 应用 / 覆盖确认）；选中音频线时按边界端口把片段插入线中；不做引擎嵌套组节点——见 `spec/preset.md`（D1–D16）。
 
 ## Patch 预设（F-055，2026-12-04 立项）
@@ -396,7 +396,7 @@ Spec：`spec/capacity-budget.md`（D1–D11 + 实测表）。
 - **不做**：拍号变化点扩容（`SetMeterMarkers` 内联 `[MeterSeg; 65]` 随命令队列常驻，正解是改走 structure queue）、每 clip 音符上限（引擎侧早已无硬上限）。
 - **门禁**：每个 T 一批 commit；`size_of` 探针改成的预算断言挡住「把曲线改回定长」「往 `ExecPlan` 再塞一张 `[_; 128]` 表」这类膨胀。
 
-## egui 0.38 升级（候选，未领号；V1 已交付 2026-12-10）
+## egui 0.38 升级（V1 已交付 2026-12-10；V2 = F-062）
 
 用户诉求：评估升级到 egui / eframe 0.38 对本项目有什么收益。
 
@@ -422,7 +422,7 @@ Spec：`spec/capacity-budget.md`（D1–D11 + 实测表）。
 **分步**：
 
 - **V1（框架升级）**：**已交付 2026-12-10** —— 版本号 + `rust-version` + 开窗口核对，`fmt` / `check` / `test` / `clippy` 四条门禁全绿（`clippy` 先撞上既有 lint 债，已由独立 chore 清掉，见下方「状态」）。
-- **V2（EmbeddedView 接入，独立立项）**：先做 Windows 等价替换（用 `visible` 驱动 `SetWindowPos`、被裁就收边、缺席就隐藏），再把「编辑器不进 `ScrollArea`」解掉；`plugin_window.rs` 的 `unsafe` 面缩小但不为零（`SetWindowPos` / `DestroyWindow` 仍在）。
+- **V2（EmbeddedView 接入，已立项 F-062 `spec/embedded-view.md`）**：先做 Windows 等价替换（用 `visible` 驱动 `SetWindowPos`、被裁就收边、缺席就隐藏），再用 `view_input_and_paint_areas` + `SetWindowRgn` 让弹窗压住的部分被挖掉；「编辑器不进 `ScrollArea`」只是解除了禁令，是否搬进去另议。`plugin_window.rs` 的 `unsafe` 面缩小但不为零（`SetWindowPos` / `SetWindowRgn` / `DestroyWindow` 仍在）。
 - **V3（远期）**：macOS `NSView` 后端，按 §12 的契约实现。
 
 **待确认（V2 实施前实测一次）**：`embedded_views` 的矩形是否与 `screen_rect` 同为 client 相对坐标（0.37 那次就是因为多减了 `ClientToScreen` 原点而整体上移一个标题栏）。
@@ -430,7 +430,8 @@ Spec：`spec/capacity-budget.md`（D1–D11 + 实测表）。
 **状态（V1 已交付 2026-12-10）**：`eframe` / `egui` 等 8 个 crate 升到 0.38.0（连带 28 个包），workspace `rust-version` 1.85 → 1.95。**零 `.rs` 改动**：`cargo check --workspace --all-targets` 一次过、`fmt --check` 干净、`clippy -D warnings` 与 `test --workspace`（44 个二进制 / 1 551 passed / 0 failed）全绿；开窗口看过 Timeline / Patch / Inspector，参数表没有重叠错位，斑马纹与内边距在深色主题下看不出差别。实施要点与破坏性变更逐条核对见 `implementation.md`「egui 0.37 → 0.38」。
 
 - **lint 债已清（2026-12-10，独立 chore 提交）**：工具链 1.100 把 `collapsible_if` 扩到 let-chain，暴露 63 处**与升级无关的既有**告警（`collapsible_if` 58 + `chunks_exact_to_as_chunks` 3 + `manual_is_multiple_of` 2；ui 38 / engine 18 / model 2 / fixture 5）。用 `cargo clippy --fix --workspace --all-targets` 机械折叠成 `if let A && let B`（语义等价、无分配），清完复跑 44 个测试二进制 / 1 551 passed / 0 failed，与清之前逐项一致。三条门禁现在全绿。
-- **V2 未启动**：`EmbeddedView` 接入按 `spec/plugin-gui.md` §12 单独领号后再做。
+- **V2 已交付 M1 + M2（F-062，2026-12-10）**：设计见 `spec/embedded-view.md`（D1–D10），实现要点见 `implementation.md`「F-062」。面板改成 `ui.add(EmbeddedView::new(id).above().size(..))`，几何在 `eframe::App::output_hook` 里应用（`embedded_views` 只在 `end_pass` 生成，`ui()` 中途读恒为空），缺席即隐藏，遮挡用 `view_input_and_paint_areas` + `SetWindowRgn` 挖掉；`PluginEditor.rect` 字段删除。**遗留**：本机没装插件，Dexed 实测清单（§7）未做；macOS 后端是 V3。
+- 原 `spec/plugin-gui.md` §12 草案已整体搬入该 spec，那里只留指针。
 
 ## 历史系列索引
 
