@@ -39,6 +39,7 @@
 - [x] **Modulator（F-052，2026-11-29 交付）**：Z0 Ring Mod 升级为 Ring/AM 合一的 `Modulator`（`depth` 连续覆盖两端），serde alias `ring_mod` 保旧工程；**不做**五合一综合 modulator 节点（ring/AM 与 FM/phase/vocoder 状态与参数集异构；FM/phase 若做须另立项）——见 `spec/modulator.md`。
 - [x] **Modulator FM/PM（F-053，2026-11-29 交付）**：F-052 排除的 FM / PM 并入 Modulator（`mode` 三档：Ring/AM / FM / PM），物理实现 = 调制延迟线（`ModDelayLine` 复用），FM 用泄漏积分器（τ 250 ms，勘误：取代 DC blocker + 纯积分）；`depth` 跨模式复用为延迟摆幅；mode 0 与 F-052 逐样本一致（零回归）——见 `spec/modulator-fm-pm.md`。
 - [x] **Patch 内联选项按钮（F-054，2026-11-29 交付）**：patch 视图 inline 行的 enum 槽渲染为横向按钮排（mode 三按钮）、bool 槽渲染为 Off/On 按钮，`stereo_link` / `sidechain` 补 inline flag 上节点；点击走既有 `SetInlineParam` 路径（undo 与 Inspector 自动一致）——见 `spec/inline-option-buttons.md`。
+- [ ] **egui 0.38 升级（候选，未领号；V1 已交付 2026-12-10，V2 待做）**：0.37 → 0.38 的 API 破坏面在本仓库约等于零（`ColorImage` / `compact_menu_style` 全仓未用；`CollapsingHeader` 改收 atoms，`&str`/`String` 由 `IntoAtoms` 覆盖；feature 名一个没变；MSRV 仍是 1.95），工作量集中在**视觉回归**——`Grid` 默认带 `cell_margin` 内边距与斑马纹（16 处）、单行 `TextEdit` 默认垂直居中。真正值钱的是 `egui::EmbeddedView`：它把「原生视图占位 → 裁剪后的可见矩形 → 不可见即隐藏」变成 egui 的契约，正对 `plugin_window.rs` 那套手写 Win32 容器，也是 `spec/plugin-gui.md` D3（NSView / X11 后补）最便宜的路径。建议 V1 框架升级单独一步、V2 EmbeddedView 接入再单独立项。详见下方小节与 `spec/plugin-gui.md` §12。
 - [x] **Patch 预设（F-055，2026-12-04 已立项，M1–M4 2026-12-06 交付）**：统一图片段格式（`.glzpatch`）：单节点预设原位应用（保留 `node_id` / 连线 / 自动化），多节点链复用 F-040 集群安装；`presets/patch/` 预设库菜单 + 命名保存弹窗 + 管理模态（重命名 / 删除 / 应用 / 覆盖确认）；选中音频线时按边界端口把片段插入线中；不做引擎嵌套组节点——见 `spec/preset.md`（D1–D16）。
 
 ## Patch 预设（F-055，2026-12-04 立项）
@@ -394,6 +395,42 @@ Spec：`spec/capacity-budget.md`（D1–D11 + 实测表）。
 - **T3（已交付）**：MIDI 轨 16 → 32、音频轨 8 → 16。真正的工作量不在常量而在位宽——R7/R8 烤音掩码是 `u16`，装不下第 17–32 轨（`1 << 16` 在 `u16` 上溢出），整链改 `u32`；顺手修掉 `block.rs` 里两处 `0..MAX_AUTO_TRACKS.min(16)` 的连坐（`baked_notes` 的位图按 MIDI 轨置位，却拿控制轨数当上界，16→32 后第 17–32 轨会静默丢烤音）。节点预算够用（每条 MIDI 轨只占 2 个节点：voice + delay，channel 复用 delay），`MAX_NODES` 不动；`MAX_MIXER_CHANNELS = 32` 成为新瓶颈（48 条源轨不能全进一个 mixer，记录不扩）。
 - **不做**：拍号变化点扩容（`SetMeterMarkers` 内联 `[MeterSeg; 65]` 随命令队列常驻，正解是改走 structure queue）、每 clip 音符上限（引擎侧早已无硬上限）。
 - **门禁**：每个 T 一批 commit；`size_of` 探针改成的预算断言挡住「把曲线改回定长」「往 `ExecPlan` 再塞一张 `[_; 128]` 表」这类膨胀。
+
+## egui 0.38 升级（候选，未领号；V1 已交付 2026-12-10）
+
+用户诉求：评估升级到 egui / eframe 0.38 对本项目有什么收益。
+
+**版本事实（已核 crates.io 元数据，不是猜测）**：0.38.0 于 2026-12-01 发布，eframe / egui / epaint / ecolor / emath / egui-winit / egui_glow 同步。`rust-version = 1.95`，与 0.37 **完全相同**——workspace 里写的 `1.85` 从 0.36 起就已过期（CI 跑 stable，所以没暴露），已一并改成 `1.95`。winit 仍是 0.30 / `rwh_06`、`raw-window-handle` 仍是 0.6，`frame.winit_window()` 与 `plugin_window.rs` 的句柄路径不受影响；本项目用到的 feature 名一个没变（`glow` / `persistence` / `clipboard` / `wayland` / `x11` / `default_fonts` / `monochrome_emoji_fonts`），`Cargo.toml` 只改版本号。
+
+**现状锚点（升级前）**：锁在 0.37.0（`Cargo.toml:32,39`）；glow 后端；插件编辑器走 `crates/glitcherz-ui/src/plugin_window.rs`（298 行，全 crate 唯一的 `unsafe` 模块，自建 `STATIC` 子窗口 + 每帧 `SetWindowPos`）；因为「原生子窗口不能被 egui 裁剪，滚动会糊到相邻 UI」，编辑器被刻意排除在 `ScrollArea` 之外（`inspector_panel.rs:99-103`），只能在 `lib.rs:3013-3017` 每帧 `hide()` / `reposition`。
+
+**收益（按对本项目的实际价值排序）**：
+
+1. **`egui::EmbeddedView`**（#8854）：只占位、不绘制的 widget，pass 结束后把每个 view 的可见矩形 / z / 输入区写进 `PlatformOutput::embedded_views`；**不在屏上（被 `Ui` 隐藏、被滚动裁掉）的 view 直接不出现在列表里**，集成方据此隐藏。对我们是三件事：①部分裁剪终于有解（现在只有「整块滚出视口才 `hide()`」，裁掉一半时子窗口照样整块盖在外面）；②可以解除「编辑器必须待在 `ScrollArea` 外」这条结构约束；③跨平台从「自己发明」变成「照契约实现」，`plugin-gui.md` D3 的 NSView / X11 后补只剩平台后端。**约束见 `spec/plugin-gui.md` §12**——glow 是不透明 GL surface，必须 `.above()`；独立 HWND 不能被 egui 裁剪，`view_paint_areas` 对我们只能当「收窄窗口 / `SetWindowRgn`」的依据用。
+2. **`ViewportInfo::monitor_refresh_rate`**（#8950）：走带 / 电平现在固定 50 ms（20 Hz）节拍，有刷新率后能按屏走，144 Hz 下播放头不再跳格。
+3. **与本项目高频动作直接相关的修复**（零改动白拿）：`DragValue` 在 `update_while_editing(false)` 下 Esc 取消失效（#8924）、IME 在重复请求焦点时被打断（#8885，影响中文重命名）、`Sides` 收缩侧盖画另一侧（#8783）、首帧 `content_rect` 与 zoom 顺序（#8892）、右键菜单二次右键不关（#8925）、调试 `Id`/`IdSalt` 源表泄漏（#8754）。
+4. **字形光栅化提速**（#8789）：参数表 / 插件名列表 / 卷帘标签这类文本密集界面的首次排版与图集扩容更快。
+5. **`Ui::resize_line_stroke`**（#8903，分隔条）、**`LayoutSection::wrap_indent`**（#8939，悬挂缩进）——以后能用上，不是当下刚需。
+6. 旁证一条：0.38 修了「系统字体缺全角形式与 CJK 标点」（#8849）。只在将来评估「用 `system_fonts` 换掉 5 MB 内置 Noto SC 子集」时才有意义，现在内置字体不受影响。
+
+**成本与风险**：
+
+- **破坏性 API 在本仓库全落空**：`ColorImage` 内部字段私有化（#8714，全仓 0 处使用）、`Style::compact_menu_style` 移除（#8909，0 处）、`CollapsingHeader` 改收 atoms（#8780，5 处传 `&str` / `String`，`IntoAtoms` 覆盖，无需改）、`egui_extras` 没引入。
+- **视觉回归是唯一实活**：`Grid` 现在有自己的 `TableStyle`，默认带 `cell_margin` 内边距**和斑马纹**（#8981 / #8987）；单行 `TextEdit` 默认垂直居中（#8993）。本仓库 16 处 `Grid`（inspector 参数表 14 + `settings` + `event_list`），且没有覆盖全局 `Style`，整套参数面板会变样——要么接受，要么显式 `striped(false)` / 调 `cell_margin`。必须开窗口逐屏核对（与 0.37 那次同性质的活）。
+- **时机**：0.38.0 才发了 8 天，还没有 0.38.1；`egui_webview` 的 Windows / macOS 原生后端仍在做。我们只用 egui 侧的 `EmbeddedView`（eframe 已转发 `PlatformOutput`），但这套 API 有可能在 0.39 微调。
+
+**分步**：
+
+- **V1（框架升级）**：**已交付 2026-12-10** —— 版本号 + `rust-version` + 开窗口核对，`fmt` / `check` / `test` / `clippy` 四条门禁全绿（`clippy` 先撞上既有 lint 债，已由独立 chore 清掉，见下方「状态」）。
+- **V2（EmbeddedView 接入，独立立项）**：先做 Windows 等价替换（用 `visible` 驱动 `SetWindowPos`、被裁就收边、缺席就隐藏），再把「编辑器不进 `ScrollArea`」解掉；`plugin_window.rs` 的 `unsafe` 面缩小但不为零（`SetWindowPos` / `DestroyWindow` 仍在）。
+- **V3（远期）**：macOS `NSView` 后端，按 §12 的契约实现。
+
+**待确认（V2 实施前实测一次）**：`embedded_views` 的矩形是否与 `screen_rect` 同为 client 相对坐标（0.37 那次就是因为多减了 `ClientToScreen` 原点而整体上移一个标题栏）。
+
+**状态（V1 已交付 2026-12-10）**：`eframe` / `egui` 等 8 个 crate 升到 0.38.0（连带 28 个包），workspace `rust-version` 1.85 → 1.95。**零 `.rs` 改动**：`cargo check --workspace --all-targets` 一次过、`fmt --check` 干净、`clippy -D warnings` 与 `test --workspace`（44 个二进制 / 1 551 passed / 0 failed）全绿；开窗口看过 Timeline / Patch / Inspector，参数表没有重叠错位，斑马纹与内边距在深色主题下看不出差别。实施要点与破坏性变更逐条核对见 `implementation.md`「egui 0.37 → 0.38」。
+
+- **lint 债已清（2026-12-10，独立 chore 提交）**：工具链 1.100 把 `collapsible_if` 扩到 let-chain，暴露 63 处**与升级无关的既有**告警（`collapsible_if` 58 + `chunks_exact_to_as_chunks` 3 + `manual_is_multiple_of` 2；ui 38 / engine 18 / model 2 / fixture 5）。用 `cargo clippy --fix --workspace --all-targets` 机械折叠成 `if let A && let B`（语义等价、无分配），清完复跑 44 个测试二进制 / 1 551 passed / 0 failed，与清之前逐项一致。三条门禁现在全绿。
+- **V2 未启动**：`EmbeddedView` 接入按 `spec/plugin-gui.md` §12 单独领号后再做。
 
 ## 历史系列索引
 

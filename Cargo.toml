@@ -18,7 +18,10 @@ exclude = [".vendor/rustysynth-ext"]
 [workspace.package]
 version = "0.1.0-preview.2"
 edition = "2024"
-rust-version = "1.85"
+# Owned by the GUI stack: egui/eframe 0.36+ require 1.95, and 0.38 kept that
+# floor. The workspace floor is the highest of its dependencies, so it tracks
+# egui — not the language edition.
+rust-version = "1.95"
 license = "MIT OR Apache-2.0"
 
 [workspace.dependencies]
@@ -29,14 +32,15 @@ midir = "0.11"
 # 原生文件对话框（保存/打开项目）
 rfd = "0.17"
 # GUI（egui 框架）。默认关闭全部 feature；渲染后端由 glitcherz-ui 选择 glow。
-eframe = { version = "0.37", default-features = false, features = ["default_fonts"] }
+eframe = { version = "0.38", default-features = false, features = ["default_fonts"] }
 # `egui` is declared for exactly one reason: egui 0.37 made the monochrome
 # emoji fonts (NotoEmoji + emoji-icon-font) an opt-in feature and eframe does
-# not forward it. Without them the bundled stack has no face at all for the
+# not forward it (still true in 0.38 — the feature name did not change).
+# Without them the bundled stack has no face at all for the
 # media-control block (⏮ ⏸ ⏭ ⏺) or for ↩ ▸ ♪ — every one of those renders as
 # the primary face's `.notdef` tofu. Cargo unifies features per crate, so this
 # entry switches the fonts on inside eframe's own egui build too.
-egui = { version = "0.37", default-features = false, features = [
+egui = { version = "0.38", default-features = false, features = [
     "monochrome_emoji_fonts",
 ] }
 # 实时无锁队列（UI → 音频线程）
@@ -73,7 +77,7 @@ vst3 = "0.3"
 clack-plugin = "0.2"
 # Win32 子窗口容器（插件 GUI 嵌入，仅 Windows 构建）
 windows-sys = "0.60"
-# 原生窗口句柄提取（eframe 主窗口 HWND；与 eframe 0.36 的传递依赖同版本）
+# 原生窗口句柄提取（eframe 主窗口 HWND；与 eframe 0.38 的传递依赖同版本）
 raw-window-handle = "0.6"
 # SF2/SF3 音色库合成（纯 Rust、零 unsafe；S6 起 sf3 feature 常开——Vorbis 解码
 # 只发生在加载期控制线程，RT 热路径仍零分配）。

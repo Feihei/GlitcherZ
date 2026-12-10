@@ -1426,6 +1426,7 @@ spec `.agents/spec/mcp-server.md`。立项时 plan 写的前置是「把 headles
 
 - cpal 0.18；
 - egui 0.36：`App::ui(&mut Ui)`、`egui::Panel`、`Response` 无 `pressed/released`（用 `is_pointer_button_down_on`）、`DragValue::range(RangeInclusive)`、`Painter::rect_stroke(rect, radius, stroke, StrokeKind)`；
+- egui 0.38：`EmbeddedView`（glow 是不透明 surface，只能 `.above()`）、`Grid` 自带 `TableStyle`（默认 `cell_margin` 内边距 + 斑马纹）、单行 `TextEdit` 默认垂直居中；破坏性变更（`ColorImage` 私有化 / `CollapsingHeader` 收 atoms / `compact_menu_style` 移除）在本仓库全部落空，详见下方 0.37 → 0.38 节；
 - clack 0.2：`clack-extensions` 宿主侧 trait 需 `clack-host` feature；`Pckn::new` 需显式 u16/u32 字面量；`start_processing` 返回 `&mut Started`；`PluginInstance::new` 收 `&CStr`；`Pckn` 类型导出路径是 `clack_common::events::Pckn`（`events::pckn` 模块私有）；`ParamValueEvent::new(time, param_id, pckn, value)`；`EventBuffer` 经 `as_input()/as_output()` 包装后 `as_raw()/as_raw_mut()` 取 raw 指针（G3 flush 直调用到）；
 - RON/serde：定长数组（`[Track; 4]`/`[Step; 16]`）在 RON 里是**圆括号**（serde tuple 路径），方括号只用于 `Vec`；
 - VST3 参数为归一化 0..1（CLAP 为原始值），跨格式展示需换算。
@@ -1564,6 +1565,31 @@ egui 0.37 把 NotoEmoji 与 emoji-icon-font 挪进了 `monochrome_emoji_fonts` f
 - 连带效果：`CHANNEL_STRIP_LEFT` 由 `10 + 72 + 6` 推出 = 88（原 108），混音器推子因此长了 20 pt。这是同一个公式的自然结果，没有额外调参。
 
 测试改写为 `port_name_captions_hug_the_dot_and_own_their_press`：断言名字边缘正好在 `PORT_NAME_GAP * zoom` 处、名字里的按下 `port_grab_at` 返回 `None`、圆点上的按下仍然返回 `Some`，并要求名字不越过推子条。manual 的端口名一段补了一句"左键落在名字上是拖动节点、不会误拽连线"。
+
+### egui 0.37 → 0.38（2026-12-10）
+
+`eframe` / `egui` / `epaint` / `ecolor` / `emath` / `egui-winit` / `egui_glow` 一并从 0.37.0 升到 0.38.0（`cargo update` 连带 28 个包）。`default-features = false` 与 `glow` / `persistence` / `clipboard` / `wayland` / `x11` / `monochrome_emoji_fonts` 全部保持——**0.38 的 feature 名一个没变，`Cargo.toml` 只改了两处版本号**。
+
+**零代码改动通过**：`cargo check --workspace --all-targets` 一次过（冷编译 7m39s），`cargo fmt --all -- --check` 干净，`cargo test --workspace` 44 个测试二进制 / **1 551 passed / 0 failed**（含 4 条字体用例）。0.38 的四条破坏性变更在整个仓库全部落空——逐条核过，不是碰运气：
+
+| 变化 | 影响面 | 结果 |
+| :--- | :--- | :--- |
+| `ColorImage` 内部字段私有（#8714） | 波形 / 纹理路径 | 全仓 **0 处**使用（没有任何 `load_texture` / `ColorImage`） |
+| `Style::compact_menu_style` 移除（#8909） | 菜单样式 | 0 处 |
+| `CollapsingHeader` 收 atoms 而非 `WidgetText`（#8780） | 5 处（Inspector 的 Editor / FX CLAP / FX VST3 / 音色区） | 传的是 `&str` / `String`，`IntoAtoms` 覆盖，无需改 |
+| `egui_extras::TableBody::rows` 签名变更 | — | 未引入 `egui_extras` |
+
+唯一有风险的**新增字段**是 `ViewportInfo::monitor_refresh_rate`（#8950）：仓库里 13 处 `egui::ViewportInfo { … }` 结构体字面量（9 处在 `tests/`，4 处在组件自测：`patch.rs` / `plugin_picker.rs` / `timeline.rs` ×2）全部带 `..Default::default()`，所以也没碰。
+
+**MSRV 一并修正**：workspace `rust-version` 1.85 → **1.95**。0.37 就已经要求 1.95（`edition = 2024` 只需 1.85，旧值从来不是真实门槛）；CI 跑 `stable` 所以从没暴露。resolver = "3" 会按这个值锁版本——`cargo update` 的输出就是 `Locking 28 packages to highest Rust 1.95 compatible versions`，写字面值本身就是承诺。
+
+**视觉（已开窗口核对：Windows + 默认工程）**：Timeline / Patch / Inspector 三视图正常，`Grid` 参数表仍紧凑对齐，没有重叠、错位或行距暴涨；深色主题下 `TableStyle` 的斑马纹与 `cell_margin` 增量肉眼几乎不可见。没有 0.37 的基线截图可逐像素对比，所以结论只到"无异常"，不是"完全一致"。单行 `TextEdit` 的默认垂直居中要进重命名流程才看得到，留待日常使用观察。
+
+**字体栈无回归**：`monochrome_emoji_fonts` 的转发方式与 0.37 相同（eframe 仍不转发，仍靠 workspace 那行 `egui = { features = […] }` 做 feature 合并）；`fonts::tests::every_symbol_the_ui_labels_with_has_a_glyph` 全绿即证 `⏮ ⏸ ⏭ ⏺ ↩ ♪` 没有重演 0.37 的豆腐块。
+
+**门禁状态**：fmt / check / test 全绿。`clippy --workspace --all-targets -- -D warnings` 起初是红的，但**与升级无关**——工具链换到 1.100（后为 1.100.1）后暴露 63 处**升级前就存在**的告警：`collapsible_if` 扩到 let-chain（58 处）、`chunks_exact_to_as_chunks`（3）、`manual_is_multiple_of`（2）；分布 `glitcherz-ui` 38 / `glitcherz-engine` 18（6 处在 `realtime/block.rs`、7 处在 `realtime/reverb.rs`）/ `glitcherz-model` 2 / 两个 test fixture 5。判据是本次升级**没有碰任何 `.rs`**（当时 `git status` 只有 `Cargo.toml` / `Cargo.lock` / `.agents/`）。这 63 处已由独立 chore 提交清掉：`cargo clippy --fix --workspace --all-targets` 机械折叠成 `if let A && let B`（语义等价、无分配，RT 路径同样安全），清完复跑全量测试仍是 **44 个二进制 / 1 551 passed / 0 failed**，与升级前逐项一致。
+
+**0.38 带来、本仓库暂未使用的项**：`egui::EmbeddedView`（迁移设计见 `spec/plugin-gui.md` §12，即 `plan.md` 候选里的 V2）、`ViewportInfo::monitor_refresh_rate`（`repaint_tick` 仍是 50 ms 固定节拍）、`Ui::resize_line_stroke`、`LayoutSection::wrap_indent`。
 
 ## 系列实施补记与交互打磨
 

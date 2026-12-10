@@ -179,4 +179,39 @@ pub struct PluginWindowHandle(platform_impl::NativeChild); // Windows: HWND 子�
 
 - 插件 GUI 内部弹出的模态对话框（如 Dexed 的 cart 管理窗）与主窗口的模态关系——v1 不处理 `set_transient`，实测后再定。
 - `resize_hints_changed` 的纵横比约束：v1 忽略 hints，只跟 `request_resize`。
-- 插件编辑器尺寸超出面板可视区：v1 让面板滚动（`ScrollArea` 已有），不缩放内容。
+- 插件编辑器尺寸超出面板可视区：v1 让面板滚动（`ScrollArea` 已有），不缩放内容。**§12 会改掉这一条**（部分裁剪改由 `EmbeddedView::visible` 收边）。
+
+## 12 egui 0.38 `EmbeddedView` 迁移（草案，未领号，2026-12-10 调研）
+
+> 触发：egui 0.38.0（2026-12-01）新增 `egui::EmbeddedView`（#8854）。它把「原生视图在 egui 布局里占位 → pass 结束后报告裁剪后的可见矩形 → 不可见即隐藏」固化成契约，与 §4 手写的 Win32 容器是同一件事的泛化。**本节是候选设计，实施前按 `AGENTS.md` 领号**（或作为 F-026 的修订并入）；框架升级本体记在 `plan.md`「egui 0.38 升级评估」。
+
+### 12.1 契约（0.38 语义，已核 docs.rs）
+
+- `ui.add(EmbeddedView::new(id))` 占位并参与 focus / 点击；`EmbeddedView::show_in(ui, rect)` 只报告、不占位（用别人的 `Response` 矩形，控件本身仍拿输入）。
+- pass 结束后 `PlatformOutput::embedded_views` 逐条给出 `id` / `visible`（**已按 `Ui` 可见性与 `clip_rect` 裁过**）/ `z_index` / `egui_input_areas`；**不在屏上的 view 不出现在列表里**。
+- 放置方式：`.above()` / `.below()`。`Below` 依赖把 rect 用 `Shape::Clear` 清成透明、让下层原生视图透出——**本项目 glow 后端是不透明 GL surface，只能用 `.above()`**（与今天「子窗口天然压在 GL surface 之上」等价，无行为变化）。
+
+### 12.2 迁移映射（Windows 等价替换）
+
+| 现状（§4.2） | 迁移后 |
+| :--- | :--- |
+| `inspector_panel` 里 `allocate_exact_size` 拿 rect → 写进 `PluginEditor.rect` | 同一处改 `ui.add(EmbeddedView::new(editor_view_id).above().size(desired))`；`Response.rect` 仍可用于 `Frame::group` 的边框 |
+| `lib.rs` 每帧 `hide()` / `reposition_screen_rect` | 每帧按 `embedded_views` 找本编辑器 id：命中 → 按 `visible` 定位；**缺席 → `hide()`**（tab 切走、折叠、滚出视口、`Ui` 不可见全部由 egui 判定，不再手写条件） |
+| 「整块滚出视口才 hide」 | `visible` 已被裁剪：部分可见即收缩容器，天然消除「半截子窗口盖住邻居」的 ghosting |
+| `placed: Cell<Option<rect>>` no-op 短路 | **保留**。`SetWindowPos` 在同一 rect 上重复调用会发 `WM_WINDOWPOSCHANGING/CHANGED` 洪水，打断插件侧鼠标拖动（§4.2 的老坑） |
+
+### 12.3 约束与不做
+
+- **id 稳定性**：`EmbeddedView::new(Id)` 的 id 必须跨帧稳定且 per-editor 唯一（建议 `Id::new("plugin_editor").with(node_id)`），否则每帧对不上 `embedded_views`。与 M4b 的「widget id 位置相关」是同一类坑（见 `implementation.md`「egui 0.36 焦点契约」）。
+- **`view_paint_areas` / `egui_input_areas` 的用途有限**：插件编辑器是独立 HWND，egui 既画不了也遮不住它，`paint_areas` 只能当「收窄窗口 / 必要时 `SetWindowRgn`」的依据；输入靠子窗口天然拿鼠标，不需要额外转发（`Below` 那条「把 egui 输入区透给下层视图」的路径我们用不上）。
+- **弹窗覆盖问题不改善**：egui 的 popup / tooltip 在编辑器矩形内仍会被原生窗口压住（今天如此）。不因此改 `Order`，也不做「临时隐藏编辑器以便弹菜单」。
+- **销毁时序不变**（§4.3）：`close_editor` 仍先于容器 drop；`embedded_views` 缺席只负责隐藏，不负责 destroy。
+- **跨平台**：macOS 用 `NSView*` 走同一契约（CLAP `set_parent` / VST3 `attached` 都收原生句柄），X11 用 window id；D3 的 Windows-first 结论不变，只是「后补」的成本从「发明一套」降到「实现一个后端」。
+- **不做**：把编辑器搬进 `ScrollArea` 内部（只是解除「禁止」，是否真的放进去由布局需求决定，单独评估）；`egui_webview`（我们是宿主，不是 webview 容器）。
+
+### 12.4 验收
+
+- 现有 Win32 容器测试（`plugin_window.rs` 的 create / reposition / destroy 往返）保留——平台层还在，只是矩形来源换成 `embedded_views`。
+- 新增：headless 帧里 `ui.add(EmbeddedView::new(id))` 后 `PlatformOutput::embedded_views` 含该 id 且 `visible` 等于布局矩形；折叠头收起 / tab 切走后同一帧列表为空（对应 §4.2「必须隐藏」）。
+- 实测清单（Windows + Dexed）：打开 / 操作 / 拖动参数 / 切轨 / 切 tab / 退出无崩溃；面板变窄时容器跟着收缩、不越界。
+- **待确认**：`embedded_views` 的矩形坐标系是否与 `screen_rect` 一致（同为 client 相对）；0.38.0 首版是否等 0.38.1 再动手。
