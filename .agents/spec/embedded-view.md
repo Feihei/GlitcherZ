@@ -1,7 +1,7 @@
 # Spec — 插件编辑器接入 `egui::EmbeddedView`（embedded-view）
 
 > ID: F-062 · 域: PLUG / UI
-> 状态：M1 + M2 已落地（2026-12-10 立项当日，门禁全绿）。关联：`plugin-gui.md` §4.2（容器几何）/ §4.3（销毁时序）/ §6（目标身份）/ §9（resize 握手）、`plan.md`「egui 0.38 升级」。
+> 状态：M1 + M2 已交付并通过真实插件实测（2026-12-10，门禁全绿）。关联：`plugin-gui.md` §4.2（容器几何）/ §4.3（销毁时序）/ §6（目标身份）/ §9（resize 握手）、`plan.md`「egui 0.38 升级」。
 > 验收锚点：Dexed（CLAP）编辑器在 Inspector 内打开、操作、切 tab、切轨、面板收窄的行为与 0.37 一致；被 egui 悬浮层（菜单 / 模态 / tooltip）压住的部分不再裸露。
 
 ## 1 目标与非目标
@@ -81,7 +81,7 @@ impl PluginWindowContainer {
 
 - 平台层单测（`plugin_window.rs`）：创建 → `apply_embedded_view` 无 mask → `GetWindowRgn` 为空；带 mask → region 非空且面积缩小；复位 → 再次为空；destroy 往返不泄漏。
 - headless 帧测试（`crates/glitcherz-ui/tests/`）：`ui.add(EmbeddedView::new(id).above())` 后 `PlatformOutput::embedded_views` 含该 id 且 `visible` 等于布局矩形；同 `id` 不再绘制的那一帧列表为空（对应「必须隐藏」）。
-- 实测（Windows + Dexed）：打开 / 操作 / 拖参数 / 切轨 / 切 tab / 关面板 / 退出无崩溃；打开右键菜单或设置模态时编辑器被正确挖掉；面板收窄到放不下时容器跟着收缩、不越界；拖动参数滑块不再出现粘滞。
+- 实测（Windows，真实插件）：**2026-12-10 用户实测通过，无异常**——打开 / 操作 / 拖参数 / 切轨 / 切 tab / 关面板 / 退出全程无崩溃，容器跟随与遮挡裁剪符合预期。
 - 门禁：`cargo fmt && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace`。
 
 ## 8 风险与待确认

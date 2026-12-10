@@ -430,7 +430,7 @@ Spec：`spec/capacity-budget.md`（D1–D11 + 实测表）。
 **状态（V1 已交付 2026-12-10）**：`eframe` / `egui` 等 8 个 crate 升到 0.38.0（连带 28 个包），workspace `rust-version` 1.85 → 1.95。**零 `.rs` 改动**：`cargo check --workspace --all-targets` 一次过、`fmt --check` 干净、`clippy -D warnings` 与 `test --workspace`（44 个二进制 / 1 551 passed / 0 failed）全绿；开窗口看过 Timeline / Patch / Inspector，参数表没有重叠错位，斑马纹与内边距在深色主题下看不出差别。实施要点与破坏性变更逐条核对见 `implementation.md`「egui 0.37 → 0.38」。
 
 - **lint 债已清（2026-12-10，独立 chore 提交）**：工具链 1.100 把 `collapsible_if` 扩到 let-chain，暴露 63 处**与升级无关的既有**告警（`collapsible_if` 58 + `chunks_exact_to_as_chunks` 3 + `manual_is_multiple_of` 2；ui 38 / engine 18 / model 2 / fixture 5）。用 `cargo clippy --fix --workspace --all-targets` 机械折叠成 `if let A && let B`（语义等价、无分配），清完复跑 44 个测试二进制 / 1 551 passed / 0 failed，与清之前逐项一致。三条门禁现在全绿。
-- **V2 已交付 M1 + M2（F-062，2026-12-10）**：设计见 `spec/embedded-view.md`（D1–D10），实现要点见 `implementation.md`「F-062」。面板改成 `ui.add(EmbeddedView::new(id).above().size(..))`，几何在 `eframe::App::output_hook` 里应用（`embedded_views` 只在 `end_pass` 生成，`ui()` 中途读恒为空），缺席即隐藏，遮挡用 `view_input_and_paint_areas` + `SetWindowRgn` 挖掉；`PluginEditor.rect` 字段删除。**遗留**：本机没装插件，Dexed 实测清单（§7）未做；macOS 后端是 V3。
+- **V2 已交付 M1 + M2（F-062，2026-12-10）**：设计见 `spec/embedded-view.md`（D1–D10），实现要点见 `implementation.md`「F-062」。面板改成 `ui.add(EmbeddedView::new(id).above().size(..))`，几何在 `eframe::App::output_hook` 里应用（`embedded_views` 只在 `end_pass` 生成，`ui()` 中途读恒为空），缺席即隐藏，遮挡用 `view_input_and_paint_areas` + `SetWindowRgn` 挖掉；`PluginEditor.rect` 字段删除。**2026-12-10 用户用真实插件实测无异常**；macOS 后端是 V3。
 - 原 `spec/plugin-gui.md` §12 草案已整体搬入该 spec，那里只留指针。
 
 ## 历史系列索引

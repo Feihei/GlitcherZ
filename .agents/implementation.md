@@ -1608,7 +1608,9 @@ egui 0.37 把 NotoEmoji 与 emoji-icon-font 挪进了 `monochrome_emoji_fonts` f
 
 **测试**：`crates/glitcherz-ui/tests/embedded_view.rs` 4 条（布局矩形 = `visible`、裁剪后只报可见条、不画就缺席、`ctx.output` 中途为空而 pass 结束后才有）；`plugin_window.rs` 新增 `container_applies_embedded_view_geometry`（无 mask → 无 region；半遮 → 简单 region 且盒 = 窗口本地坐标；整块遮 → 复位；零高 → `IsWindowVisible == 0`）。
 
-**门禁**：`cargo fmt --all`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace` 全绿（45 个测试二进制 / **1 556 passed / 0 failed**，比 V1 的 1 551 多出 5 条新用例）。真实窗口只做到「启动 / 切 Timeline·Patch·Inspector / 退出无异常」——本机没装任何 CLAP/VST3 插件（`Common Files\CLAP` 不存在），`test-plugin` 的 GUI 是假的（不开真窗口），所以 **Dexed 实测清单仍未做**，`§7` 里那条留待有插件的机器。
+**门禁**：`cargo fmt --all`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace` 全绿（45 个测试二进制 / **1 556 passed / 0 failed**，比 V1 的 1 551 多出 5 条新用例）。
+
+**实测**：本机没有装插件（`Common Files\CLAP` 不存在，`test-plugin` 的 GUI 是假的、不开真窗口），所以只做到「启动 / 切 Timeline·Patch·Inspector / 退出无异常」。真实插件下的清单由用户在 2026-12-10 亲自跑完：**无异常**——打开 / 操作 / 拖参数 / 切轨 / 切 tab / 关面板 / 退出全程无崩溃，容器位置与遮挡裁剪都符合预期。
 
 ## 系列实施补记与交互打磨
 
