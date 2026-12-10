@@ -2605,7 +2605,9 @@ impl GlitcherZApp {
         params: &serde_json::Value,
     ) -> glitcherz_command::Result<serde_json::Value> {
         let before = self.session.project_arc();
+        let was_past = status_bar::write_reaches_past_window(&before, id, params);
         let outcome = self.session.execute(id, params)?;
+        self.hint_clipped_write(id, params, was_past);
         self.sync_engine(&before);
         Ok(outcome)
     }
@@ -2617,7 +2619,12 @@ impl GlitcherZApp {
         params: &serde_json::Value,
         key: &str,
     ) -> glitcherz_command::Result<serde_json::Value> {
-        self.session.execute_merged(id, params, key)
+        let was_past = status_bar::write_reaches_past_window(self.session.project(), id, params);
+        let result = self.session.execute_merged(id, params, key);
+        if result.is_ok() {
+            self.hint_clipped_write(id, params, was_past);
+        }
+        result
     }
 
     /// Reverts the last document edit (Ctrl+Z).

@@ -35,6 +35,7 @@ F-041 M10 把 clip 拆成「共享 data + 私有窗口」之后，右界上还�
 | D8 | 粘贴 | 新增 `midi.notes_paste`，走命令层 → 自动获得写时增长、`sync_midi_data_of`、一步 undo。 |
 | D9 | 时间轴反馈 | 同轨两 clip 区间相交 → 斜纹重叠带（显式重叠的双份发声必须看得见）。内容比窗口长不加徽章：右缘锯齿（`timeline.rs` `draw_content_extent`）在 cap 生效后自然出现，且只出现在真正被切的那一份上，比一个额外的数字更准。 |
 | D10 | 与 F-041 的关系 | 修订 D36（「先 T 右扩才能写」作废：内容永远可写）、D39（「写入不自动扩窗口」作废：跟随开启时扩，但受 cap）、D41（扩窗口加邻居上限与 follow 闸门）、D42（ghost 左缘不再当写界，含单 clip 打开的邻居）；D31 重新生效。 |
+| D11 | 写入被截断时的提示 | 状态栏提示（2026-12-10 追加，用户实测发现被裁窗口静默截断写入）。写入后首次出现「内容越过窗口」时：follow=false → 「内容超出被裁窗口，按 F 贴合并重开跟随」；follow=true 仍短 → 「窗口停在邻居左缘，拖右缘可刻意重叠」。只在**进入截断状态的那一次写入**触发（transition），已被裁的 clip 后续写入不再重复提示——降透明音符与锯齿负责持续可见性。 |
 
 ## 3. 公式
 
@@ -59,6 +60,7 @@ if window_follow && content > 0:
 | ui | `piano_roll.rs` | 删 `loop_ticks` 的移动 / 缩放 clamp 与 `ghost_floor`；窗口外音符降透明而非剔除；画窗口边界与「内容超出窗口」提示 |
 | ui | `timeline_ops.rs` `curve_growth` | 同样按 `cap` 夹窗口（控制 clip 的 anchor 写入） |
 | ui | `timeline.rs` | 同轨重叠斜纹带（`blocks` 收集 + 两两求交） |
+| ui | `status_bar.rs` + `lib.rs` `execute` / `execute_merged` | 写入后首次越过窗口 → 状态栏提示（D11） |
 
 ## 5. 验收
 

@@ -232,6 +232,29 @@ impl GlitcherZApp {
         // Chrome: hovering the status bar releases any editor's focus.
         self.focus_router.register_neutral(response.response.rect);
     }
+
+    /// F-061 D11: after a successful MIDI write, tell the user when the new
+    /// content lands past the clip's window and will not play through it —
+    /// either the window was trimmed by hand (follow off) or growth stopped
+    /// at the next clip. Fires only on the transition into the clipped state,
+    /// so a clip that already showed beyond-window notes stays quiet on
+    /// follow-up writes (the dimmed notes and the sawtooth carry the rest).
+    pub(crate) fn hint_clipped_write(
+        &mut self,
+        id: &str,
+        params: &serde_json::Value,
+        was_past: bool,
+    ) {
+        // `was_past` gates on the transition: only the write that crosses the
+        // window edge asks for attention.
+        if was_past {
+            return;
+        }
+        let Some(message) = clipped_write_message(self.session.project(), id, params) else {
+            return;
+        };
+        self.set_message(message);
+    }
 }
 
 /// F-057 D7: `m:ss.mmm`, or `h:mm:ss.mmm` past an hour.
@@ -255,9 +278,79 @@ fn format_timecode(seconds: f64) -> String {
     }
 }
 
+/// F-061 D11: does a `midi.*` write touch a clip whose content reaches past
+/// its own window — written, drawn in the roll, but silent through this clip?
+/// `params` carries the `track` / `clip` the command targeted.
+pub(crate) fn write_reaches_past_window(
+    project: &Project,
+    id: &str,
+    params: &serde_json::Value,
+) -> bool {
+    if !id.starts_with("midi.") {
+        return false;
+    }
+    let track = params
+        .get("track")
+        .and_then(serde_json::Value::as_u64)
+        .unwrap_or(0) as usize;
+    let clip = params
+        .get("clip")
+        .and_then(serde_json::Value::as_u64)
+        .unwrap_or(0) as usize;
+    let Some(target) = project
+        .midi_tracks
+        .get(track)
+        .and_then(|t| t.clips.get(clip))
+    else {
+        return false;
+    };
+    let Some(data) = project.midi_data.get(target.data as usize) else {
+        return false;
+    };
+    let window_end = target.source_offset + i64::from(target.span_ticks);
+    i64::from(data.length_ticks) > window_end
+}
+
+/// F-061 D11: why the window did not follow, as a status-bar hint. Returns
+/// `None` unless the content of the targeted clip actually reaches past its
+/// window. A hand trim (follow off) and the neighbour cap look identical in
+/// the roll — dimmed notes past the edge — but they need different remedies.
+fn clipped_write_message(
+    project: &Project,
+    id: &str,
+    params: &serde_json::Value,
+) -> Option<String> {
+    if !write_reaches_past_window(project, id, params) {
+        return None;
+    }
+    let track = params
+        .get("track")
+        .and_then(serde_json::Value::as_u64)
+        .unwrap_or(0) as usize;
+    let clip = params
+        .get("clip")
+        .and_then(serde_json::Value::as_u64)
+        .unwrap_or(0) as usize;
+    let target = project
+        .midi_tracks
+        .get(track)
+        .and_then(|t| t.clips.get(clip))?;
+    if !target.window_follow {
+        return Some(
+            "Content extends past the trimmed window — press F to fit and follow again".to_string(),
+        );
+    }
+    // Still following and yet short: growth was capped by the next clip.
+    project.next_midi_clip_start(track, clip)?;
+    Some("The window stops at the next clip — drag its right edge to overlap".to_string())
+}
+
 #[cfg(test)]
 mod tests {
+    use super::clipped_write_message;
     use super::format_timecode;
+    use super::write_reaches_past_window;
+    use glitcherz_model::{MidiClip, MidiData, Project, TICKS_PER_BAR};
 
     #[test]
     fn timecode_formats_minutes_and_hours() {
@@ -271,5 +364,74 @@ mod tests {
         // Poisoned input never reaches the label as garbage.
         assert_eq!(format_timecode(f64::NAN), "0:00.000");
         assert_eq!(format_timecode(-5.0), "0:00.000");
+    }
+
+    /// F-061 D11: the hint names the remedy, and the remedy differs between a
+    /// hand-trimmed window (F re-fits and re-arms the follow) and a window
+    /// capped by the next clip (an explicit edge drag overlaps on purpose).
+    #[test]
+    fn clipped_write_hints_name_the_remedy() {
+        use serde_json::json;
+
+        let note_add = json!({ "track": 0, "clip": 0 });
+        let mut project = Project::default();
+        let data = project.push_midi_data(MidiData {
+            length_ticks: TICKS_PER_BAR * 2,
+            ..MidiData::default()
+        });
+        project.midi_tracks[0].clips.push(MidiClip {
+            start_ticks: 0,
+            span_ticks: TICKS_PER_BAR,
+            data,
+            ..MidiClip::default()
+        });
+
+        // A following window that still falls short means the neighbour cap —
+        // which only exists when there actually is a next clip.
+        let data2 = project.push_midi_data(MidiData {
+            length_ticks: TICKS_PER_BAR,
+            ..MidiData::default()
+        });
+        project.midi_tracks[0].clips.push(MidiClip {
+            start_ticks: TICKS_PER_BAR * 3,
+            span_ticks: TICKS_PER_BAR,
+            data: data2,
+            ..MidiClip::default()
+        });
+        assert!(write_reaches_past_window(
+            &project,
+            "midi.note_add",
+            &note_add
+        ));
+        assert_eq!(
+            clipped_write_message(&project, "midi.note_add", &note_add).as_deref(),
+            Some("The window stops at the next clip — drag its right edge to overlap")
+        );
+
+        // The same state after a hand trim points at F instead.
+        project.midi_tracks[0].clips[0].window_follow = false;
+        assert_eq!(
+            clipped_write_message(&project, "midi.note_add", &note_add).as_deref(),
+            Some("Content extends past the trimmed window — press F to fit and follow again")
+        );
+
+        // A fresh one-bar clip covers its content: no hint, and a non-midi
+        // command never asks in the first place.
+        project.midi_tracks[0].clips[0].span_ticks = TICKS_PER_BAR * 2;
+        project.midi_tracks[0].clips[0].window_follow = true;
+        assert!(!write_reaches_past_window(
+            &project,
+            "midi.note_add",
+            &note_add
+        ));
+        assert_eq!(
+            clipped_write_message(&project, "midi.note_add", &note_add),
+            None
+        );
+        assert!(!write_reaches_past_window(
+            &project,
+            "mixer.set_gain",
+            &note_add
+        ));
     }
 }
