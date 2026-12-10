@@ -15,7 +15,7 @@
 - **录音与 headless I/O**：录音、导出、Preferences、CLI、MCP
 - **框架升级与 gotchas**：依赖版本契约、egui 升级、跨平台构建
 - **系列实施补记与交互打磨**：2026-11-11 自 plan.md 归位的系列记录、I 系列
-- **特性 ID 注册表**：`F-001`–`F-062`（新特性先登记再实现）
+- **特性 ID 注册表**：`F-001`–`F-063`（新特性先登记再实现）
 
 ## 特性 ID 注册表
 
@@ -85,6 +85,7 @@
 | F-060 | 容量预算（曲线锚点 / 小节 / pending offs / 节点与接线） | ENGINE / MODEL / EDIT / PATCH | `capacity-budget.md` | T1 / T2 ✅ |
 | F-061 | clip 窗口跟随的软上限（内容自由写入 + 邻居上限 + `midi.notes_paste`） | EDIT / PROJ / UI | `clip-window-cap.md` | M1–M3 ✅ |
 | F-062 | 插件编辑器接入 `egui::EmbeddedView`（几何/可见性交给 egui，Win32 region 裁剪，macOS `NSView` 容器，Linux X11 子窗口 + SHAPE，宿主层按平台握手） | PLUG / UI | `embedded-view.md` | M1–M4 ✅（macOS / Linux 仅编译验证） |
+| F-063 | 任意轨道 / 通道删除（timeline 轨道头 ×、mixer 通道条 ×；引擎复用 reorder 的 `apply_document` 重建路径，后方索引与 sequencer clip 表重编号） | EDIT / MIX / UI | `track-channel-removal.md` | ✅ |
 
 > 无独立 spec 的历史条目（transport / 文件管理 U2 / U10 / U14 / I 系列 / B2 / W3a–c 等）保留字母别名，不做回溯编号；新特性一律先写 spec 再领号。
 
@@ -2109,3 +2110,13 @@ plan.md 此后只保留未完成项与活跃系列；下列系列的实施记录
 - **曲线跟随同规则**：`curve_upsert` 用 `next_curve_clip_start` 算 cap 传给 `curve_growth`（同样只夹增长）。
 - **测试改写**：`fit_window` 断言 follow 复位、`note_add` 断言 refs 不变而 length 增长、`clamped_move` 只夹 tick 0 与音高、模态缩放不再受窗口限制、`notes_paste` 追加并回索引、`a_trimmed_window_does_not_follow_a_write`；`roll_state_machine` 两条旧"撞墙"测试改判「越界写入落在指针处」。
 - **门禁**：`cargo fmt` / `cargo clippy --workspace --all-targets -D warnings` 干净；`cargo test --workspace` 全绿（model 226 / command 366 / ui 42 等）。
+
+#### 任意轨道 / 通道删除（F-063，2026-12-10 交付）
+
+- **判决来源**：用户反馈 timeline 删轨道只能删每类最后一轨、mixer 删 channel 同样只能删最后一个。`remove_last_midi_track` 的注释里"中间轨删除随 T3 一起做"一直没落地。
+- **引擎一致性走 reorder 的路**：不新增引擎 API——文档删项 + 后方索引前移（节点 `track` 字段 / `MidiTrack` / `AutoTrack` / `TrackIn` / `MixerChannel` 出线各自重编号，排除范围与 reorder 一致），然后 `apply_document()` 全量重建（undo/redo 同一条路径）。`remove_last_*` 收敛为对任意索引版的委托。
+- **发现并修复 reorder_midi_track 的潜在错位**：`apply_document` 不重推 sequencer 的 MIDI clip 表（引擎表按轨经结构队列逐轨替换），重排后引擎仍按旧顺序发声。现在删除与重排后都逐轨补发 `send_track_clips`（控制轨的 `send_control_clips` 补发是 reorder_control_track 既有做法）。
+- **mixer 通道**：`mixer_remove_channel(mixer_doc, index)`——占用检查按 index；`channel == index` 的自动化线删除、`> index` 重编号；被删通道驱动的控制轨 `clear_auto_route`；引擎重建让音频连线与通道参数落位。`- Ch` 与 patch 的 `- Ch` 走 `mixer_remove_last_channel` 委托。
+- **UI**：timeline 轨道头名字格右侧小 `×`（与名字格共享 HEADER_WIDTH 足迹，重命名编辑态不显示）→ `TimelineAction::RemoveTrack { lane, track }`；mixer 通道条 S/M 旁加 `×`（删除被拒时沿用占用/下限提示）。
+- **应用层索引**：选中轨 / roll context / 时间轴选择 / `edit_selection` 快照跟随重编号，落在被删轨的成员丢弃（context 含被删轨成员则 `edit_clip = None`）——与 reorder 的 remap 同构。
+- **门禁**：`cargo fmt` / `cargo clippy --workspace --all-targets -D warnings` / `cargo test --workspace`（见提交记录）。

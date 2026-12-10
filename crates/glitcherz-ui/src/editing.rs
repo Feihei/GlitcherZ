@@ -1137,22 +1137,94 @@ impl GlitcherZApp {
         self.send_control_clips(self.selected_auto);
     }
 
-    /// Remove the selected control track and clear its engine route
-    /// (one undo step).
+    /// Remove the selected control track (one undo step).
     pub(crate) fn remove_control_track(&mut self) {
         let auto_count = self.project().control_tracks.len();
         if auto_count == 0 {
             return;
         }
         let index = self.selected_auto.min(auto_count - 1);
+        self.remove_control_track_at(index);
+    }
+
+    /// Remove one control (curve) track by index (F-063, previously only the
+    /// selected one — and without renumbering the engine state behind it).
+    /// Cables from/to the removed track are dropped, higher `AutoTrack` /
+    /// `TrackIn{Curve}` indices renumber, and the engine is rebuilt from the
+    /// document (the reorder path; undo takes the same route). One undo step.
+    pub(crate) fn remove_control_track_at(&mut self, index: usize) {
+        let len = self.project().control_tracks.len();
+        if index >= len {
+            return;
+        }
         let before = self.begin_edit();
-        self.project_mut().control_tracks.remove(index);
+        {
+            let project = self.project_mut();
+            project.control_tracks.remove(index);
+            project.graph.cables.retain(|c| {
+                !matches!(&c.from, PortRef::AutoTrack(t) if *t == index)
+                    && !matches!(
+                        &c.to,
+                        PortRef::TrackIn {
+                            kind: TrackKind::Curve,
+                            track,
+                        } if *track == index
+                    )
+            });
+            for cable in &mut project.graph.cables {
+                if let PortRef::AutoTrack(t) = &mut cable.from
+                    && *t > index
+                {
+                    *t -= 1;
+                }
+                if let PortRef::TrackIn {
+                    kind: TrackKind::Curve,
+                    track,
+                } = &mut cable.to
+                    && *track > index
+                {
+                    *track -= 1;
+                }
+            }
+        }
+        if self.selected_auto == index {
+            self.selected_auto = index.min(len.saturating_sub(2));
+        } else if self.selected_auto > index {
+            self.selected_auto -= 1;
+        }
+        // Roll context / timeline selection: members on the removed track drop
+        // the subject, the rest follow the renumbering.
+        let mut drop_subject = false;
+        if let Some(subject) = &mut self.edit_clip {
+            for clip in subject.context_mut() {
+                if clip.lane == piano_roll::RollLane::Control {
+                    if clip.track == index {
+                        drop_subject = true;
+                    } else if clip.track > index {
+                        clip.track -= 1;
+                    }
+                }
+            }
+        }
+        if drop_subject {
+            self.edit_clip = None;
+        }
+        self.timeline_state
+            .selection
+            .retain(|sel| !(sel.lane == timeline::TimelineLane::Control && sel.track == index));
+        for sel in &mut self.timeline_state.selection {
+            if matches!(sel.lane, timeline::TimelineLane::Control) && sel.track > index {
+                sel.track -= 1;
+            }
+        }
+        self.edit_selection
+            .clone_from(&self.timeline_state.selection);
+        self.apply_document();
+        // The sequencer holds the control clip tables by track index; the
+        // graph rebuild does not re-push them, so re-send their new slots.
+        for i in 0..self.project().control_tracks.len() {
+            self.send_control_clips(i);
+        }
         self.commit_edit("Remove Automation Track", before);
-        let _ = self.engine.clear_auto_route(index);
-        // Engine side: clear that index to an empty clip table.
-        let _ = self
-            .engine
-            .set_control_clips(index, std::array::from_fn(|_| RtControlClip::default()));
-        self.selected_auto = index.min(self.project().control_tracks.len().saturating_sub(1));
     }
 }

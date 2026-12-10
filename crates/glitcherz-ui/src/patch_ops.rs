@@ -386,7 +386,7 @@ impl GlitcherZApp {
                     self.mixer_add_channel(mixer_doc);
                 }
                 patch::PatchAction::RemoveMixerSlot(mixer_doc) => {
-                    self.mixer_remove_channel(mixer_doc);
+                    self.mixer_remove_last_channel(mixer_doc);
                 }
                 patch::PatchAction::SetInlineParam { node, param, value } => {
                     self.apply_inline_param(node, param, value);

@@ -19,7 +19,8 @@
 //!   selection and `Alt+H` reveals (unmutes) everything; a muted clip is
 //!   drawn faded and stays fully editable;
 //! - right-click a clip → delete;
-//! - header: click to select the track (mute lives on the mixer node);
+//! - header: click to select the track, × deletes it (F-063; mute lives on
+//!   the mixer node);
 //! - ruler (U1): click/drag → seek; Ctrl+drag → set the song loop range;
 //!   drag a loop edge → reshape it; right-click → add a marker (on a
 //!   marker's flag → remove it).
@@ -781,16 +782,18 @@ pub enum TimelineAction {
         clip: usize,
     },
     AddMidiTrack,
-    RemoveLastMidiTrack,
     /// Add a control (curve) track. One undo step.
     AddControlTrack,
-    /// Remove the selected control (curve) track. One undo step.
-    RemoveControlTrack,
     /// Add an audio track (U6): document track + generator node + mixer
     /// channel wiring, one undo step.
     AddAudioTrack,
-    /// Remove the last audio track (U6). One undo step.
-    RemoveLastAudioTrack,
+    /// A track header's × button (F-063): remove that specific track — any
+    /// index, not just the last of its lane. One undo step; higher tracks
+    /// renumber.
+    RemoveTrack {
+        lane: TimelineLane,
+        track: usize,
+    },
     /// An audio row was clicked / double-clicked: select that track (the
     /// `- Audio` button and the wave-row highlight follow it).
     SelectAudioTrack(usize),
@@ -1778,18 +1781,12 @@ pub fn show(
                     crate::mod_keys::mod_key_label()
                 ));
             ui.separator();
-            // Three track kinds, each with an add / remove pair — the same
-            // rows (and order) the patch timeline node exposes: MIDI, then
-            // Curve, then Audio.
+            // Three track kinds, each with an add button — the same rows (and
+            // order) the patch timeline node exposes: MIDI, then Curve, then
+            // Audio. Deletion lives on the track headers (F-063: the per-track
+            // × replaces the old remove-last / remove-selected toolbar pair).
             if ui.button("+ MIDI").on_hover_text("Add a MIDI track").clicked() {
                 actions.push(TimelineAction::AddMidiTrack);
-            }
-            if ui
-                .button("- MIDI")
-                .on_hover_text("Remove the last MIDI track")
-                .clicked()
-            {
-                actions.push(TimelineAction::RemoveLastMidiTrack);
             }
             if ui
                 .button("+ Curve")
@@ -1798,22 +1795,8 @@ pub fn show(
             {
                 actions.push(TimelineAction::AddControlTrack);
             }
-            if ui
-                .button("- Curve")
-                .on_hover_text("Remove the selected curve track")
-                .clicked()
-            {
-                actions.push(TimelineAction::RemoveControlTrack);
-            }
             if ui.button("+ Audio").on_hover_text("Add an audio track").clicked() {
                 actions.push(TimelineAction::AddAudioTrack);
-            }
-            if ui
-                .button("- Audio")
-                .on_hover_text("Remove the last audio track")
-                .clicked()
-            {
-                actions.push(TimelineAction::RemoveLastAudioTrack);
             }
             ui.separator();
             // I3: the one-shot tools, next to the track add/remove pair. The
@@ -3483,8 +3466,15 @@ fn track_header_cell(
         if let Some(fill) = selected_fill {
             btn = btn.fill(fill);
         }
+        // F-063: the × delete button shares the header footprint with the
+        // name cell — the column must keep matching the ruler's left spacer,
+        // so the name cell narrows by the button plus one gap (the rename
+        // editor above keeps the full width; its frame has no × beside it).
+        let del_w = 18.0;
+        let gap = ui.spacing().item_spacing.x;
+        let name_w = (width - del_w - gap).max(30.0);
         let resp = ui
-            .add_sized([width, height], btn)
+            .add_sized([name_w, height], btn)
             .on_hover_text("Right-click to rename this track".to_owned());
         if resp.clicked() {
             actions.push(select_action);
@@ -3492,6 +3482,13 @@ fn track_header_cell(
         if resp.secondary_clicked() {
             state.rename = Some((lane, index, raw_name));
             state.rename_focus = true;
+        }
+        if ui
+            .add_sized([del_w, height], egui::Button::new("×"))
+            .on_hover_text("Delete this track (clips on it are removed)")
+            .clicked()
+        {
+            actions.push(TimelineAction::RemoveTrack { lane, track: index });
         }
     }
 }

@@ -66,6 +66,8 @@ impl GlitcherZApp {
         let mut pan_edits: Vec<Option<f32>> = vec![None; n];
         let mut add_ch_clicked = false;
         let mut remove_ch_clicked = false;
+        // F-063: a strip's × button removes that specific channel.
+        let mut remove_ch_index: Option<usize> = None;
         let mut out_mute_edit: Option<bool> = None;
         let mut out_pan_edit: Option<f32> = None;
         // Inline title editor state: taken out of `self` so the strips closure
@@ -238,7 +240,10 @@ impl GlitcherZApp {
                                 }
                             }
 
-                            // Solo / mute row.
+                            // Solo / mute / remove row (F-063: × deletes this
+                            // channel, disabled at the minimum channel count
+                            // or while a cable lands on it — the removal
+                            // itself re-checks and reports).
                             ui.horizontal(|ui| {
                                 let mut solo_btn =
                                     egui::Button::new(if ch.solo { "S" } else { "s" });
@@ -255,6 +260,13 @@ impl GlitcherZApp {
                                 }
                                 if ui.add_sized([32.0, 20.0], mute_btn).clicked() {
                                     mute_edits[ch_idx] = Some(!ch.muted);
+                                }
+                                if ui
+                                    .add_sized([32.0, 20.0], egui::Button::new("×"))
+                                    .on_hover_text("Remove this channel")
+                                    .clicked()
+                                {
+                                    remove_ch_index = Some(ch_idx);
                                 }
                             });
 
@@ -461,7 +473,10 @@ impl GlitcherZApp {
             self.mixer_add_channel(mixer_doc);
         }
         if remove_ch_clicked {
-            self.mixer_remove_channel(mixer_doc);
+            self.mixer_remove_last_channel(mixer_doc);
+        }
+        if let Some(index) = remove_ch_index {
+            self.mixer_remove_channel(mixer_doc, index);
         }
     }
 
@@ -509,30 +524,35 @@ impl GlitcherZApp {
         self.commit_edit("Add Mixer Channel", before);
     }
 
-    /// Shrink the mixer by one channel (D21): rejected when the last channel
-    /// still has an audio cable landed on it (occupied ports are protected).
+    /// Remove one mixer channel by index (D21 generalized by F-063).
+    /// Rejected when the channel still has an audio cable landed on it
+    /// (occupied ports are protected).
     ///
     /// U4c (spec `control-tracks.md` §9 D20): an automation cable addressing
     /// the removed channel is dropped in the same undo step — a channel index
     /// that no longer exists would otherwise fail the next save's validation,
-    /// and the engine would keep writing into an unused slot.
-    pub(crate) fn mixer_remove_channel(&mut self, mixer_doc: u64) {
+    /// and the engine would keep writing into an unused slot. Cables
+    /// addressing **higher** channels are renumbered down, and the engine is
+    /// rebuilt from the document so both the audio wiring and the shifted
+    /// channel params follow (the same path undo/redo already takes).
+    pub(crate) fn mixer_remove_channel(&mut self, mixer_doc: u64, index: usize) {
         // Read the channel count first (immutable borrow; the mutation happens
         // after the cable scan).
         let Some(NodeDoc::Mixer { inputs, .. }) = self.project().graph.node_by_id(mixer_doc) else {
             return;
         };
-        if *inputs as usize <= MIN_MIXER_CHANNELS {
+        if *inputs as usize <= MIN_MIXER_CHANNELS || index >= *inputs as usize {
             return;
         }
-        let last = *inputs - 1;
         let occupied = self.project().graph.cables.iter().any(|c| {
-            c.kind == CableKind::Audio && c.to == PortRef::Node(mixer_doc) && c.in_port == last
+            c.kind == CableKind::Audio
+                && c.to == PortRef::Node(mixer_doc)
+                && c.in_port as usize == index
         });
         if occupied {
             self.set_message(format!(
                 "Cannot remove channel {}: a cable is connected to it",
-                last + 1
+                index + 1
             ));
             return;
         }
@@ -548,7 +568,8 @@ impl GlitcherZApp {
                     && c.to == PortRef::Node(mixer_doc)
                     && matches!(
                         c.param,
-                        AutoParam::Node(NodeParam::MixerChannel { channel, .. }) if channel == last
+                        AutoParam::Node(NodeParam::MixerChannel { channel, .. })
+                            if channel as usize == index
                     )
             })
             .filter_map(|c| match c.from {
@@ -557,32 +578,58 @@ impl GlitcherZApp {
             })
             .collect();
         let before = self.begin_edit();
-        if let Some(NodeDoc::Mixer {
-            inputs, channels, ..
-        }) = self.project_mut().graph.node_by_id_mut(mixer_doc)
         {
-            *inputs = last;
-            channels.pop();
+            let project = self.project_mut();
+            if let Some(NodeDoc::Mixer {
+                inputs, channels, ..
+            }) = project.graph.node_by_id_mut(mixer_doc)
+            {
+                channels.remove(index);
+                *inputs -= 1;
+            }
+            // Automation cables: drop the removed channel's, renumber higher.
+            project.graph.cables.retain(|c| {
+                !(c.kind == CableKind::Automation
+                    && c.to == PortRef::Node(mixer_doc)
+                    && matches!(
+                        c.param,
+                        AutoParam::Node(NodeParam::MixerChannel { channel, .. })
+                            if channel as usize == index
+                    ))
+            });
+            for cable in &mut project.graph.cables {
+                if cable.to == PortRef::Node(mixer_doc)
+                    && let AutoParam::Node(NodeParam::MixerChannel { channel, .. }) =
+                        &mut cable.param
+                    && *channel as usize > index
+                {
+                    *channel -= 1;
+                }
+            }
         }
-        self.project_mut().graph.cables.retain(|c| {
-            !(c.kind == CableKind::Automation
-                && c.to == PortRef::Node(mixer_doc)
-                && matches!(
-                    c.param,
-                    AutoParam::Node(NodeParam::MixerChannel { channel, .. }) if channel == last
-                ))
-        });
         self.commit_edit("Remove Mixer Channel", before);
+        // Engine: full rebuild — audio cables land on the renumbered channels
+        // and the shifted channel params follow the document.
+        self.apply_document();
         let dropped = orphaned.len();
-        for index in orphaned {
-            let _ = self.engine.clear_auto_route(index);
+        for track in orphaned {
+            let _ = self.engine.clear_auto_route(track);
         }
         if dropped > 0 {
             self.set_message(format!(
                 "Removed channel {} and its {dropped} automation cable(s)",
-                last + 1
+                index + 1
             ));
         }
+    }
+
+    /// The `- Ch` / patch-view entry: drop the last channel (D21 shape).
+    pub(crate) fn mixer_remove_last_channel(&mut self, mixer_doc: u64) {
+        let last = match self.project().graph.node_by_id(mixer_doc) {
+            Some(NodeDoc::Mixer { inputs, .. }) => *inputs as usize - 1,
+            _ => return,
+        };
+        self.mixer_remove_channel(mixer_doc, last);
     }
 
     /// 新增一条 MIDI 轨：只增加一条空轨道位（文档 `MidiTrack` + 引擎轨占用），
@@ -603,22 +650,24 @@ impl GlitcherZApp {
         self.commit_edit("Add MIDI Track", before);
     }
 
-    /// 删除最后一条 MIDI 轨（中间轨删除需重排轨道表与文档 track 字段，
-    /// 随 T3 编曲视图一起做）。引擎逐节点 bypass 移除 + 轨道表清理 +
-    /// 活跃轨数收缩；文档删节点与触及连线（含 MIDI 自连）。mixer 节点
-    /// （track 0）不属于任何轨，必须排除（P5f D15）。
-    pub(crate) fn remove_last_midi_track(&mut self) {
-        let Some(last) = self.project().midi_tracks.len().checked_sub(1) else {
+    /// 删除任意一条 MIDI 轨（F-063，原 remove-last 泛化到任意索引）：文档删
+    /// 节点与触及连线（含 `MidiTrack(index)` 自连）、轨道表项移除、后方轨的
+    /// 节点 `track` 字段与 `MidiTrack` 出线重编号，应用层选中/编辑目标/时间轴
+    /// 选择跟随，引擎按文档整体重建（与 reorder / undo 同一条路径）。mixer
+    /// 节点（track 0）不属于任何轨，必须排除（P5f D15）。一步 undo。
+    pub(crate) fn remove_midi_track(&mut self, index: usize) {
+        let len = self.project().midi_tracks.len();
+        if index >= len {
             return;
-        };
+        }
         let before = self.begin_edit();
-        let doc_ids: Vec<u64> = self
+        let removed: HashSet<u64> = self
             .project()
             .graph
             .nodes
             .iter()
             .filter(|n| {
-                n.track() == last
+                n.track() == index
                     && !n.is_mixer()
                     // Audio-track nodes reuse `track` for the audio lane index;
                     // removing a MIDI track must not take them with it.
@@ -626,54 +675,92 @@ impl GlitcherZApp {
             })
             .map(|n| n.node_id())
             .collect();
-        for doc_id in &doc_ids {
-            if let Some(&engine_id) = self.node_map.get(doc_id)
-                && !self.engine.remove_node(engine_id)
-            {
-                log::warn!("Track node {engine_id} removal failed");
+        {
+            let project = self.project_mut();
+            project.graph.nodes.retain(|n| {
+                !(n.track() == index && !n.is_mixer() && !matches!(n, NodeDoc::AudioTrack { .. }))
+            });
+            project.graph.cables.retain(|c| {
+                let touches_removed = match (&c.from, &c.to) {
+                    (PortRef::Node(f), _) => removed.contains(f),
+                    (_, PortRef::Node(t)) => removed.contains(t),
+                    _ => false,
+                };
+                !touches_removed && c.from != PortRef::MidiTrack(index)
+            });
+            // 后面的轨前移一位：轨成员节点的 track 字段与 MidiTrack 出线
+            // （Mixer / Keyboard / Feedback 的 track 是 patch 分组，不动）。
+            for node in &mut project.graph.nodes {
+                match node {
+                    NodeDoc::Instrument { track, .. }
+                    | NodeDoc::Effect { track, .. }
+                    | NodeDoc::ChannelStrip { track, .. }
+                        if *track > index =>
+                    {
+                        *track -= 1;
+                    }
+                    _ => {}
+                }
             }
-            self.node_map.remove(doc_id);
-            self.effect_meters.remove(doc_id);
-            // Node-keyed session caches (G4) go with the node.
-            self.clap_effect_params.remove(doc_id);
-            self.clap_effect_values.remove(doc_id);
-            self.vst3_effect_params.remove(doc_id);
-            self.vst3_effect_values.remove(doc_id);
-            self.voice_params.remove(doc_id);
-            self.clap_voice_params.remove(doc_id);
-            self.clap_voice_values.remove(doc_id);
-            self.vst3_voice_values.remove(doc_id);
-            self.voice_default_state.remove(doc_id);
-            self.voice_preset_selected.remove(doc_id);
-        }
-        if !self.engine.remove_midi_track(last) {
-            log::warn!("engine remove_midi_track({last}) failed");
-        }
-        self.engine.set_midi_track_count(last);
-        // 文档：删节点 + 删触及连线（含 MidiTrack(last) 自连；外部连到
-        // 本轨节点的扇出线因触及被删节点一并移除）。
-        let removed: HashSet<u64> = doc_ids.into_iter().collect();
-        self.project_mut().graph.nodes.retain(|n| {
-            !(n.track() == last && !n.is_mixer() && !matches!(n, NodeDoc::AudioTrack { .. }))
-        });
-        self.project_mut().graph.cables.retain(|c| {
-            let touches_removed = match (&c.from, &c.to) {
-                (PortRef::Node(f), _) => removed.contains(f),
-                (_, PortRef::Node(t)) => removed.contains(t),
-                _ => false,
-            };
-            !touches_removed && c.from != PortRef::MidiTrack(last)
-        });
-        self.project_mut().midi_tracks.pop();
-        self.selected_track = self.selected_track.min(last.saturating_sub(1));
-        // The editor may have targeted the removed track's clip.
-        if let Some(subject) = &self.edit_clip {
-            let focus = subject.focus();
-            if focus.lane == piano_roll::RollLane::Midi && focus.track == last {
-                self.edit_clip = None;
+            for cable in &mut project.graph.cables {
+                if let PortRef::MidiTrack(t) = &mut cable.from
+                    && *t > index
+                {
+                    *t -= 1;
+                }
             }
+            project.midi_tracks.remove(index);
+        }
+        // 应用层索引跟随：被删轨的选中落回范围内，后方轨前移。
+        if self.selected_track == index {
+            self.selected_track = index.min(len.saturating_sub(2));
+        } else if self.selected_track > index {
+            self.selected_track -= 1;
+        }
+        // 编辑器上下文里有被删轨的 clip 时整个主体丢弃，其余成员跟随重编号。
+        let mut drop_subject = false;
+        if let Some(subject) = &mut self.edit_clip {
+            for clip in subject.context_mut() {
+                if clip.lane == piano_roll::RollLane::Midi {
+                    if clip.track == index {
+                        drop_subject = true;
+                    } else if clip.track > index {
+                        clip.track -= 1;
+                    }
+                }
+            }
+        }
+        if drop_subject {
+            self.edit_clip = None;
+        }
+        self.timeline_state
+            .selection
+            .retain(|sel| !(sel.lane == timeline::TimelineLane::Midi && sel.track == index));
+        for sel in &mut self.timeline_state.selection {
+            if matches!(sel.lane, timeline::TimelineLane::Midi) && sel.track > index {
+                sel.track -= 1;
+            }
+        }
+        // The subject was remapped, so its snapshot has to follow (reorder 同款).
+        self.edit_selection
+            .clone_from(&self.timeline_state.selection);
+        self.apply_document();
+        // The graph rebuild does not re-push the sequencer's MIDI clip tables
+        // (they are replaced per track through the structure queue) — re-send
+        // every track's new slot (the same reason reorder_control_track
+        // re-sends curves).
+        for track in 0..self.project().midi_tracks.len() {
+            self.send_track_clips(track);
         }
         self.commit_edit("Remove MIDI Track", before);
+    }
+
+    /// 旧的 remove-last 入口（工具栏 / patch 的 `- MIDI`）：委托到任意索引版。
+    pub(crate) fn remove_last_midi_track(&mut self) {
+        let Some(last) = self.project().midi_tracks.len().checked_sub(1) else {
+            return;
+        };
+        self.remove_midi_track(last);
     }
 
     /// 新增一条音频轨（U6 D3）：文档 `AudioTrack` + `NodeDoc::AudioTrack`
@@ -765,44 +852,90 @@ impl GlitcherZApp {
         self.commit_edit("Add Audio Track", before);
     }
 
-    /// 删除最后一条音频轨（U6）：引擎节点移除 + 文档轨/节点/触及连线清
-    /// 理，一步 undo。空的 clip 表随节点一起被回收。
-    pub(crate) fn remove_last_audio_track(&mut self) {
-        let Some(last) = self.project().audio_tracks.len().checked_sub(1) else {
+    /// 删除任意一条音频轨（U6 / F-063，原 remove-last 泛化到任意索引）：
+    /// 文档删生成器节点与触及连线、录音输入（`Timeline In`）、轨道表项，
+    /// 后方轨的节点 `track` 字段与输入索引重编号；clip 表存在轨道表里，
+    /// 随表一起移动。引擎按文档整体重建（与 reorder / undo 同一条路径），
+    /// 重建的 5b 步会按新索引重推各轨 clip 表。一步 undo。
+    pub(crate) fn remove_audio_track(&mut self, index: usize) {
+        let len = self.project().audio_tracks.len();
+        if index >= len {
             return;
-        };
+        }
         let before = self.begin_edit();
-        let doc_ids: Vec<u64> = self
+        let removed: HashSet<u64> = self
             .project()
             .graph
             .nodes
             .iter()
-            .filter(|n| matches!(n, NodeDoc::AudioTrack { track: t, .. } if *t == last))
+            .filter(|n| matches!(n, NodeDoc::AudioTrack { track: t, .. } if *t == index))
             .map(|n| n.node_id())
             .collect();
-        for doc_id in &doc_ids {
-            if let Some(&engine_id) = self.node_map.get(doc_id)
-                && !self.engine.remove_node(engine_id)
-            {
-                log::warn!("Audio track node {engine_id} removal failed");
+        {
+            let project = self.project_mut();
+            project
+                .graph
+                .nodes
+                .retain(|n| !matches!(n, NodeDoc::AudioTrack { track: t, .. } if *t == index));
+            project.graph.cables.retain(|c| {
+                let touches_removed = match (&c.from, &c.to) {
+                    (PortRef::Node(f), _) => removed.contains(f),
+                    (_, PortRef::Node(t)) => removed.contains(t),
+                    _ => false,
+                };
+                !touches_removed
+                    && !matches!(
+                        &c.to,
+                        PortRef::TrackIn {
+                            kind: TrackKind::Audio,
+                            track,
+                        } if *track == index
+                    )
+            });
+            for node in &mut project.graph.nodes {
+                if let NodeDoc::AudioTrack { track, .. } = node
+                    && *track > index
+                {
+                    *track -= 1;
+                }
             }
-            self.node_map.remove(doc_id);
+            for cable in &mut project.graph.cables {
+                if let PortRef::TrackIn {
+                    kind: TrackKind::Audio,
+                    track,
+                } = &mut cable.to
+                    && *track > index
+                {
+                    *track -= 1;
+                }
+            }
+            project.audio_tracks.remove(index);
         }
-        let removed: HashSet<u64> = doc_ids.into_iter().collect();
-        self.project_mut()
-            .graph
-            .nodes
-            .retain(|n| !matches!(n, NodeDoc::AudioTrack { track: t, .. } if *t == last));
-        self.project_mut().graph.cables.retain(|c| {
-            let touches_removed = match (&c.from, &c.to) {
-                (PortRef::Node(f), _) => removed.contains(f),
-                (_, PortRef::Node(t)) => removed.contains(t),
-                _ => false,
-            };
-            !touches_removed
-        });
-        self.project_mut().audio_tracks.pop();
+        if self.selected_audio == index {
+            self.selected_audio = index.min(len.saturating_sub(2));
+        } else if self.selected_audio > index {
+            self.selected_audio -= 1;
+        }
+        self.timeline_state
+            .selection
+            .retain(|sel| !(sel.lane == timeline::TimelineLane::Audio && sel.track == index));
+        for sel in &mut self.timeline_state.selection {
+            if matches!(sel.lane, timeline::TimelineLane::Audio) && sel.track > index {
+                sel.track -= 1;
+            }
+        }
+        self.edit_selection
+            .clone_from(&self.timeline_state.selection);
+        self.apply_document();
         self.commit_edit("Remove Audio Track", before);
+    }
+
+    /// 旧的 remove-last 入口（工具栏 / patch 的 `- Audio`）：委托到任意索引版。
+    pub(crate) fn remove_last_audio_track(&mut self) {
+        let Some(last) = self.project().audio_tracks.len().checked_sub(1) else {
+            return;
+        };
+        self.remove_audio_track(last);
     }
 
     /// Reorders the MIDI tracks (the track at `from` is re-inserted so it
@@ -877,6 +1010,13 @@ impl GlitcherZApp {
         self.edit_selection
             .clone_from(&self.timeline_state.selection);
         self.apply_document();
+        // The graph rebuild does not re-push the sequencer's MIDI clip tables
+        // (they are replaced per track through the structure queue) — without
+        // this the tables at the shifted indices still hold the pre-permutation
+        // content and the engine would play the old order (F-063).
+        for track in 0..self.project().midi_tracks.len() {
+            self.send_track_clips(track);
+        }
         self.commit_edit("Reorder Tracks", before);
     }
 

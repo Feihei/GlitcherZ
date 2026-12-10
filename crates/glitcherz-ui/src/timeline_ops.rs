@@ -430,14 +430,18 @@ impl GlitcherZApp {
                 self.view = MainView::Edit;
             }
             timeline::TimelineAction::AddMidiTrack => self.add_midi_track(),
-            timeline::TimelineAction::RemoveLastMidiTrack => self.remove_last_midi_track(),
             timeline::TimelineAction::AddControlTrack => self.add_control_track(),
-            timeline::TimelineAction::RemoveControlTrack => self.remove_control_track(),
             timeline::TimelineAction::AddAudioTrack => self.add_audio_track(),
-            timeline::TimelineAction::RemoveLastAudioTrack => self.remove_last_audio_track(),
             timeline::TimelineAction::ReorderTrack { lane, from, to } => {
                 self.reorder_track(lane, from, to)
             }
+            // F-063: a header × removes that specific track — any index, the
+            // engine follows the same rebuild path as a reorder / undo.
+            timeline::TimelineAction::RemoveTrack { lane, track } => match lane {
+                timeline::TimelineLane::Midi => self.remove_midi_track(track),
+                timeline::TimelineLane::Control => self.remove_control_track_at(track),
+                timeline::TimelineLane::Audio => self.remove_audio_track(track),
+            },
             // Inline header rename (right-click → type → Enter). Presentation
             // only: no engine push, no node retarget — one undo step.
             timeline::TimelineAction::RenameTrack { lane, track, name } => {
