@@ -525,9 +525,8 @@ impl GlitcherZApp {
                     if ui
                         .add_enabled(can_delete, egui::Button::new("Delete"))
                         .clicked()
-                    {
-                        if let Some(name) = self.voice_preset_selected.get(&instr_id).cloned() {
-                            if let Some(key) = self.voice_plugin_key(instr_id) {
+                        && let Some(name) = self.voice_preset_selected.get(&instr_id).cloned()
+                            && let Some(key) = self.voice_plugin_key(instr_id) {
                                 match delete_voice_preset_in(&preset_library_root(), &key, &name)
                                 {
                                     Ok(()) => {
@@ -539,8 +538,6 @@ impl GlitcherZApp {
                                     }
                                 }
                             }
-                        }
-                    }
                 });
             }
 
@@ -1396,22 +1393,24 @@ impl GlitcherZApp {
                                     });
                             }
                         });
-                    if let Some(next) = bank_picked {
-                        if next != bank {
-                            // Keep the program number when the new bank has
-                            // it; otherwise fall back to the bank's first.
-                            let target = bank_list.iter().find(|(b, _)| *b == next).and_then(
-                                |(_, patches)| {
+                    if let Some(next) = bank_picked
+                        && next != bank
+                    {
+                        // Keep the program number when the new bank has
+                        // it; otherwise fall back to the bank's first.
+                        let target =
+                            bank_list
+                                .iter()
+                                .find(|(b, _)| *b == next)
+                                .and_then(|(_, patches)| {
                                     patches
                                         .iter()
                                         .find(|(p, _)| *p == program)
                                         .map(|_| program)
                                         .or_else(|| patches.first().map(|(p, _)| *p))
-                                },
-                            );
-                            if let Some(program) = target {
-                                preset_picked = Some((next, program));
-                            }
+                                });
+                        if let Some(program) = target {
+                            preset_picked = Some((next, program));
                         }
                     }
                     if let Some((bank, program)) = preset_picked {
@@ -1562,10 +1561,10 @@ impl GlitcherZApp {
                         picked = Some(true);
                     }
                 });
-            if let Some(next) = picked {
-                if next != one_shot {
-                    self.set_sample_play_mode(doc_id, next);
-                }
+            if let Some(next) = picked
+                && next != one_shot
+            {
+                self.set_sample_play_mode(doc_id, next);
             }
         });
         ui.horizontal(|ui| {

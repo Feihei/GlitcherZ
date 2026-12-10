@@ -7425,10 +7425,10 @@ impl Project {
     /// the built-in voice.
     pub fn migrate_v7_to_v8(&mut self) {
         for node in &mut self.graph.nodes {
-            if let NodeDoc::Effect { params, delay, .. } = node {
-                if let Some(delay) = delay.take() {
-                    *params = EffectParams::Delay(delay);
-                }
+            if let NodeDoc::Effect { params, delay, .. } = node
+                && let Some(delay) = delay.take()
+            {
+                *params = EffectParams::Delay(delay);
             }
         }
     }

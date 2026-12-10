@@ -122,41 +122,42 @@ impl FocusRouter {
         // as gone (remote/touch sessions — see `last_pos` docs).
         let pointer = pointer.or(self.last_pos);
 
-        if !protected && !any_down {
-            if let Some(pos) = pointer {
-                // Last match wins: regions registered later are drawn on top.
-                let desired = self
-                    .keyboard
-                    .iter()
-                    .rev()
-                    .find(|(_, rect)| rect.contains(pos))
-                    .map(|(id, _)| *id);
-                if let Some(id) = desired {
-                    // `request_focus` silently replaces any non-protected
-                    // current owner (registry member, None, or a mere button).
-                    if focused != Some(id) {
-                        ctx.memory_mut(|m| m.request_focus(id));
-                    }
-                } else if !self.focus_hold && self.neutral.iter().any(|rect| rect.contains(pos)) {
-                    // Chrome hover releases only OUR surfaces' focus; foreign
-                    // widgets (the button under the pointer itself) keep it.
-                    //
-                    // A live modal / armed knife (`focus_hold`) suppresses
-                    // this half only: the owning view must never lose the keys
-                    // while its modal runs, but it must still be able to TAKE
-                    // them back by hovering its own surface. Freezing both
-                    // halves deadlocked — an armed knife with the focus parked
-                    // on the button that armed it could not be cancelled, since
-                    // Esc never reached the view that owned the armed state.
-                    if let Some(id) = focused {
-                        if registered(id) {
-                            ctx.memory_mut(|m| m.surrender_focus(id));
-                        }
-                    }
+        if !protected
+            && !any_down
+            && let Some(pos) = pointer
+        {
+            // Last match wins: regions registered later are drawn on top.
+            let desired = self
+                .keyboard
+                .iter()
+                .rev()
+                .find(|(_, rect)| rect.contains(pos))
+                .map(|(id, _)| *id);
+            if let Some(id) = desired {
+                // `request_focus` silently replaces any non-protected
+                // current owner (registry member, None, or a mere button).
+                if focused != Some(id) {
+                    ctx.memory_mut(|m| m.request_focus(id));
                 }
-                // Pointer over nothing registered → sticky: the last owner
-                // keeps the keyboard (gaps, sub-panels, dead space).
+            } else if !self.focus_hold && self.neutral.iter().any(|rect| rect.contains(pos)) {
+                // Chrome hover releases only OUR surfaces' focus; foreign
+                // widgets (the button under the pointer itself) keep it.
+                //
+                // A live modal / armed knife (`focus_hold`) suppresses
+                // this half only: the owning view must never lose the keys
+                // while its modal runs, but it must still be able to TAKE
+                // them back by hovering its own surface. Freezing both
+                // halves deadlocked — an armed knife with the focus parked
+                // on the button that armed it could not be cancelled, since
+                // Esc never reached the view that owned the armed state.
+                if let Some(id) = focused
+                    && registered(id)
+                {
+                    ctx.memory_mut(|m| m.surrender_focus(id));
+                }
             }
+            // Pointer over nothing registered → sticky: the last owner
+            // keeps the keyboard (gaps, sub-panels, dead space).
         }
 
         self.keyboard.clear();

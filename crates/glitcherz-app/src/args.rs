@@ -180,12 +180,13 @@ pub fn parse(raw: impl Iterator<Item = String>) -> Args {
             "--freq" => {
                 // Legacy flag compatibility: convert the frequency to the
                 // nearest MIDI note.
-                if let Some(f) = it.next().and_then(|s| s.parse::<f64>().ok()) {
-                    if f.is_finite() && f > 0.0 {
-                        let note = (69.0 + 12.0 * (f / 440.0).log2()).round() as i32;
-                        args.note = note.clamp(0, 127) as u8;
-                        args.autoplay = true;
-                    }
+                if let Some(f) = it.next().and_then(|s| s.parse::<f64>().ok())
+                    && f.is_finite()
+                    && f > 0.0
+                {
+                    let note = (69.0 + 12.0 * (f / 440.0).log2()).round() as i32;
+                    args.note = note.clamp(0, 127) as u8;
+                    args.autoplay = true;
                 }
             }
             "--autoplay" => args.autoplay = true,

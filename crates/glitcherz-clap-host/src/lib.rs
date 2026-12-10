@@ -2711,7 +2711,7 @@ mod tests {
             if rendered < block * 30 {
                 profile.push((peak_100ms * 1e4).round() / 1e4);
                 peak_100ms = 0.0;
-            } else if rendered % ((sr as usize) / 10) == 0 {
+            } else if rendered.is_multiple_of((sr as usize) / 10) {
                 profile.push((peak_100ms * 1e3).round() / 1e3);
                 peak_100ms = 0.0;
             }
@@ -2735,7 +2735,7 @@ mod tests {
             for s in out.iter().step_by(2) {
                 peak_100ms = peak_100ms.max(s.abs());
             }
-            if rendered % ((sr as usize) / 10) == 0 {
+            if rendered.is_multiple_of((sr as usize) / 10) {
                 profile.push((peak_100ms * 1e3).round() / 1e3);
                 peak_100ms = 0.0;
             }

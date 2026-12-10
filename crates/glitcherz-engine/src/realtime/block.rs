@@ -471,15 +471,15 @@ impl BlockRunner {
     /// RT-safe.
     fn trash_audio_clips(&mut self, table: crate::realtime::audio_track::AudioClipTable) {
         // Retry last block's parked table first (the queue may have room now).
-        if let Some(parked) = self.audio_trash_pending.take() {
-            if let Err(rtrb::PushError::Full(parked)) = self.audio_trash.push(parked) {
-                self.audio_trash_pending = Some(parked);
-            }
+        if let Some(parked) = self.audio_trash_pending.take()
+            && let Err(rtrb::PushError::Full(parked)) = self.audio_trash.push(parked)
+        {
+            self.audio_trash_pending = Some(parked);
         }
-        if let Err(rtrb::PushError::Full(table)) = self.audio_trash.push(table) {
-            if let Some(parked) = self.audio_trash_pending.replace(table) {
-                std::mem::forget(parked);
-            }
+        if let Err(rtrb::PushError::Full(table)) = self.audio_trash.push(table)
+            && let Some(parked) = self.audio_trash_pending.replace(table)
+        {
+            std::mem::forget(parked);
         }
     }
 
@@ -489,30 +489,30 @@ impl BlockRunner {
     /// retry next block; never deallocate here (the tables own `Vec`s).
     /// RT-safe.
     fn trash_midi_clips(&mut self, table: Box<crate::realtime::sequencer::MidiClipTable>) {
-        if let Some(parked) = self.midi_trash_pending.take() {
-            if let Err(rtrb::PushError::Full(parked)) = self.midi_trash.push(parked) {
-                self.midi_trash_pending = Some(parked);
-            }
+        if let Some(parked) = self.midi_trash_pending.take()
+            && let Err(rtrb::PushError::Full(parked)) = self.midi_trash.push(parked)
+        {
+            self.midi_trash_pending = Some(parked);
         }
-        if let Err(rtrb::PushError::Full(table)) = self.midi_trash.push(table) {
-            if let Some(parked) = self.midi_trash_pending.replace(table) {
-                std::mem::forget(parked);
-            }
+        if let Err(rtrb::PushError::Full(table)) = self.midi_trash.push(table)
+            && let Some(parked) = self.midi_trash_pending.replace(table)
+        {
+            std::mem::forget(parked);
         }
     }
 
     /// Forwards a displaced control clip table to its trash queue (F-041 M10).
     /// Same park-and-retry protocol as [`Self::trash_midi_clips`]. RT-safe.
     fn trash_control_clips(&mut self, table: Box<crate::realtime::sequencer::ControlClipTable>) {
-        if let Some(parked) = self.control_trash_pending.take() {
-            if let Err(rtrb::PushError::Full(parked)) = self.control_trash.push(parked) {
-                self.control_trash_pending = Some(parked);
-            }
+        if let Some(parked) = self.control_trash_pending.take()
+            && let Err(rtrb::PushError::Full(parked)) = self.control_trash.push(parked)
+        {
+            self.control_trash_pending = Some(parked);
         }
-        if let Err(rtrb::PushError::Full(table)) = self.control_trash.push(table) {
-            if let Some(parked) = self.control_trash_pending.replace(table) {
-                std::mem::forget(parked);
-            }
+        if let Err(rtrb::PushError::Full(table)) = self.control_trash.push(table)
+            && let Some(parked) = self.control_trash_pending.replace(table)
+        {
+            std::mem::forget(parked);
         }
     }
 

@@ -3284,10 +3284,10 @@ impl PatchState {
     /// Hit-test an entity box.
     fn hit_node(&self, rect_min: Pos2, sp: Pos2, deps: &PatchDeps) -> Option<PatchId> {
         for &id in self.positions.keys() {
-            if let Some(r) = self.screen_rect(rect_min, id, deps) {
-                if r.contains(sp) {
-                    return Some(id);
-                }
+            if let Some(r) = self.screen_rect(rect_min, id, deps)
+                && r.contains(sp)
+            {
+                return Some(id);
             }
         }
         None
@@ -4662,17 +4662,17 @@ pub fn show(ui: &mut egui::Ui, state: &mut PatchState, deps: PatchDeps<'_>) -> V
                     egui::Stroke::new(2.0, cable_color(kind).gamma_multiply(0.7)),
                 );
                 // Highlight the hovered target.
-                if let Some(target) = state.hit_node(rect.min, sp, &deps) {
-                    if accepts(kind, target, doc) && drag.from != target {
-                        if let Some(r) = state.screen_rect(rect.min, target, &deps) {
-                            painter.rect_stroke(
-                                r,
-                                4.0,
-                                egui::Stroke::new(2.0, Color32::WHITE),
-                                egui::StrokeKind::Outside,
-                            );
-                        }
-                    }
+                if let Some(target) = state.hit_node(rect.min, sp, &deps)
+                    && accepts(kind, target, doc)
+                    && drag.from != target
+                    && let Some(r) = state.screen_rect(rect.min, target, &deps)
+                {
+                    painter.rect_stroke(
+                        r,
+                        4.0,
+                        egui::Stroke::new(2.0, Color32::WHITE),
+                        egui::StrokeKind::Outside,
+                    );
                 }
             }
         }
@@ -5098,18 +5098,19 @@ pub fn show(ui: &mut egui::Ui, state: &mut PatchState, deps: PatchDeps<'_>) -> V
                 } else {
                     resp.on_hover_text("Load a sound font first")
                 };
-                if enabled && resp.clicked() {
-                    if let Some(sp) = resp.interact_pointer_pos() {
-                        state.pending_choice = Some((
-                            doc_id,
-                            match param {
-                                InlineParamId::BuiltIn(p) => p,
-                                InlineParamId::Plugin(_) => continue,
-                            },
-                            sp + Vec2::new(4.0, 4.0),
-                            u64::MAX,
-                        ));
-                    }
+                if enabled
+                    && resp.clicked()
+                    && let Some(sp) = resp.interact_pointer_pos()
+                {
+                    state.pending_choice = Some((
+                        doc_id,
+                        match param {
+                            InlineParamId::BuiltIn(p) => p,
+                            InlineParamId::Plugin(_) => continue,
+                        },
+                        sp + Vec2::new(4.0, 4.0),
+                        u64::MAX,
+                    ));
                 }
                 if enabled {
                     resp.on_hover_text(format!("{label}: {caption}"));
@@ -5260,18 +5261,18 @@ pub fn show(ui: &mut egui::Ui, state: &mut PatchState, deps: PatchDeps<'_>) -> V
             // Real widget over the painted row (same pointer priority as the
             // action buttons): press here drags the handle, never the node.
             let mut resp = ui.allocate_rect(hit, Sense::click_and_drag());
-            if resp.dragged() || resp.clicked() {
-                if let Some(sp) = resp.interact_pointer_pos() {
-                    let width = rail.width();
-                    if width > 0.0 {
-                        let k = ((sp.x - rail.left()) / width).clamp(0.0, 1.0) as f64;
-                        value = min + k * (max - min);
-                        actions.push(PatchAction::SetInlineParam {
-                            node: doc_id,
-                            param,
-                            value: value as f32,
-                        });
-                    }
+            if (resp.dragged() || resp.clicked())
+                && let Some(sp) = resp.interact_pointer_pos()
+            {
+                let width = rail.width();
+                if width > 0.0 {
+                    let k = ((sp.x - rail.left()) / width).clamp(0.0, 1.0) as f64;
+                    value = min + k * (max - min);
+                    actions.push(PatchAction::SetInlineParam {
+                        node: doc_id,
+                        param,
+                        value: value as f32,
+                    });
                 }
             }
             resp = resp.on_hover_cursor(egui::CursorIcon::ResizeHorizontal);

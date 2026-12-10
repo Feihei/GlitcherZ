@@ -567,17 +567,17 @@ fn parse_track(
                 } else {
                     // Note-off, or note-on with velocity 0 (the report's
                     // classic edge — treated as an off).
-                    if let Some(stack) = open.iter_mut().find(|(k, _)| *k == key) {
-                        if let Some((on_tick, on_velocity)) = stack.1.first().copied() {
-                            stack.1.remove(0);
-                            notes.push(Note {
-                                start: on_tick,
-                                length: (tick - on_tick).max(1),
-                                note: pitch,
-                                velocity: on_velocity,
-                                channel,
-                            });
-                        }
+                    if let Some(stack) = open.iter_mut().find(|(k, _)| *k == key)
+                        && let Some((on_tick, on_velocity)) = stack.1.first().copied()
+                    {
+                        stack.1.remove(0);
+                        notes.push(Note {
+                            start: on_tick,
+                            length: (tick - on_tick).max(1),
+                            note: pitch,
+                            velocity: on_velocity,
+                            channel,
+                        });
                     }
                 }
             }

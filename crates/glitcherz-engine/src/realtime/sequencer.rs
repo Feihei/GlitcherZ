@@ -949,11 +949,11 @@ impl Sequencer {
         //    keeping each track's handoff clean).
         for (track, slots) in self.pending_offs.iter_mut().enumerate() {
             for pending in slots.iter_mut() {
-                if let Some((time, note, channel)) = *pending {
-                    if time < block_start + ctx.frames as u64 {
-                        sink.note(track, channel, NoteEvent::Off { note });
-                        *pending = None;
-                    }
+                if let Some((time, note, channel)) = *pending
+                    && time < block_start + ctx.frames as u64
+                {
+                    sink.note(track, channel, NoteEvent::Off { note });
+                    *pending = None;
                 }
             }
         }
@@ -1225,15 +1225,11 @@ impl Sequencer {
                         // leaving the old voice hanging forever on
                         // pitch-matching plugins. Release it first instead.
                         for slot in pending.iter_mut() {
-                            if let Some((_, pending_note, _)) = *slot {
-                                if pending_note == note.note {
-                                    *slot = None;
-                                    sink.note(
-                                        track,
-                                        note.channel,
-                                        NoteEvent::Off { note: note.note },
-                                    );
-                                }
+                            if let Some((_, pending_note, _)) = *slot
+                                && pending_note == note.note
+                            {
+                                *slot = None;
+                                sink.note(track, note.channel, NoteEvent::Off { note: note.note });
                             }
                         }
                         sink.note(

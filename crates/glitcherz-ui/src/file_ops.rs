@@ -356,10 +356,10 @@ impl GlitcherZApp {
                 self.project_mut().metadata.meter_markers = file_meter_markers.to_vec();
             }
             self.push_time_signature();
-        } else if let Some(meter) = file_meter {
-            if meter != current {
-                message.push_str(&format!(" — file is {meter}, project stays {current}"));
-            }
+        } else if let Some(meter) = file_meter
+            && meter != current
+        {
+            message.push_str(&format!(" — file is {meter}, project stays {current}"));
         }
         self.set_message(message);
         log::info!("MIDI imported: {}", source.display());

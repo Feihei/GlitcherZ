@@ -2760,13 +2760,14 @@ impl eframe::App for GlitcherZApp {
 
         // For smoke tests: request exit once the auto-close deadline is reached
         // (the guard above must not block it).
-        if let Some(after) = self.auto_close_after {
-            if !self.close_sent && self.opened_at.elapsed() >= after {
-                self.close_sent = true;
-                self.allow_close = true;
-                log::info!("Auto-close deadline reached; requesting exit");
-                ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
-            }
+        if let Some(after) = self.auto_close_after
+            && !self.close_sent
+            && self.opened_at.elapsed() >= after
+        {
+            self.close_sent = true;
+            self.allow_close = true;
+            log::info!("Auto-close deadline reached; requesting exit");
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
         }
 
         // Window title: file name + unsaved marker (U2). Recomputed every

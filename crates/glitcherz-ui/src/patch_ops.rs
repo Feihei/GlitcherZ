@@ -1107,30 +1107,28 @@ impl GlitcherZApp {
                                     delete_start = Some(path.clone());
                                 }
                             });
-                            if manager.rename.as_ref().is_some_and(|r| r.path == path) {
-                                if let Some(rename) = manager.rename.as_mut() {
-                                    ui.horizontal(|ui| {
-                                        let response = ui.add(
-                                            egui::TextEdit::singleline(&mut rename.name)
-                                                .desired_width(260.0),
-                                        );
-                                        if response.lost_focus()
-                                            && ui.input(|i| i.key_pressed(egui::Key::Enter))
-                                        {
-                                            rename_commit =
-                                                Some((path.clone(), rename.name.clone()));
-                                        }
-                                        if ui.button("OK").clicked() {
-                                            rename_commit =
-                                                Some((path.clone(), rename.name.clone()));
-                                        }
-                                        if ui.button("Cancel").clicked() {
-                                            rename_cancel = true;
-                                        }
-                                    });
-                                    if let Some(err) = &rename.error {
-                                        ui.colored_label(ui.visuals().error_fg_color, err);
+                            if manager.rename.as_ref().is_some_and(|r| r.path == path)
+                                && let Some(rename) = manager.rename.as_mut()
+                            {
+                                ui.horizontal(|ui| {
+                                    let response = ui.add(
+                                        egui::TextEdit::singleline(&mut rename.name)
+                                            .desired_width(260.0),
+                                    );
+                                    if response.lost_focus()
+                                        && ui.input(|i| i.key_pressed(egui::Key::Enter))
+                                    {
+                                        rename_commit = Some((path.clone(), rename.name.clone()));
                                     }
+                                    if ui.button("OK").clicked() {
+                                        rename_commit = Some((path.clone(), rename.name.clone()));
+                                    }
+                                    if ui.button("Cancel").clicked() {
+                                        rename_cancel = true;
+                                    }
+                                });
+                                if let Some(err) = &rename.error {
+                                    ui.colored_label(ui.visuals().error_fg_color, err);
                                 }
                             }
                             if manager.confirm_delete.as_ref() == Some(&path) {
@@ -2483,10 +2481,9 @@ impl GlitcherZApp {
                         PortRef::Master => Some(self.engine.master_node_id()),
                         _ => None,
                     },
-                ) {
-                    if let Some(from_engine) = self.node_map.get(from).copied() {
-                        self.engine.disconnect_nodes(from_engine, to_engine);
-                    }
+                ) && let Some(from_engine) = self.node_map.get(from).copied()
+                {
+                    self.engine.disconnect_nodes(from_engine, to_engine);
                 }
             }
             CableKind::Midi => match (&cable.from, &cable.to) {

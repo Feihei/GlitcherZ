@@ -307,12 +307,11 @@ impl Processor for ReverbProcessor {
                 }
                 *node = damped - low;
 
-                if let Some(len) = self.lines.get(line_index).map(|line| line.len()) {
-                    if len > 0 {
-                        if let Some(cursor) = self.write.get_mut(line_index) {
-                            *cursor = (write + 1) % len;
-                        }
-                    }
+                if let Some(len) = self.lines.get(line_index).map(|line| line.len())
+                    && len > 0
+                    && let Some(cursor) = self.write.get_mut(line_index)
+                {
+                    *cursor = (write + 1) % len;
                 }
             }
 
@@ -327,12 +326,11 @@ impl Processor for ReverbProcessor {
                 };
                 let feedback = settings.feedback.get(line_index).copied().unwrap_or(0.0);
                 let value = input + feedback * *node;
-                if let Some(position) = read_positions.get(line_index).copied() {
-                    if let Some(line) = self.lines.get_mut(line_index) {
-                        if let Some(slot) = line.get_mut(position) {
-                            *slot = value;
-                        }
-                    }
+                if let Some(position) = read_positions.get(line_index).copied()
+                    && let Some(line) = self.lines.get_mut(line_index)
+                    && let Some(slot) = line.get_mut(position)
+                {
+                    *slot = value;
                 }
             }
 
@@ -350,20 +348,20 @@ impl Processor for ReverbProcessor {
             let out_r = dry_r + (wet_r - dry_r) * mix;
 
             if channels > 1 {
-                if let Some(channel) = buffer.channel_mut(0) {
-                    if let Some(sample) = channel.get_mut(index) {
-                        *sample = out_l;
-                    }
+                if let Some(channel) = buffer.channel_mut(0)
+                    && let Some(sample) = channel.get_mut(index)
+                {
+                    *sample = out_l;
                 }
-                if let Some(channel) = buffer.channel_mut(1) {
-                    if let Some(sample) = channel.get_mut(index) {
-                        *sample = out_r;
-                    }
+                if let Some(channel) = buffer.channel_mut(1)
+                    && let Some(sample) = channel.get_mut(index)
+                {
+                    *sample = out_r;
                 }
-            } else if let Some(channel) = buffer.channel_mut(0) {
-                if let Some(sample) = channel.get_mut(index) {
-                    *sample = 0.5 * (out_l + out_r);
-                }
+            } else if let Some(channel) = buffer.channel_mut(0)
+                && let Some(sample) = channel.get_mut(index)
+            {
+                *sample = 0.5 * (out_l + out_r);
             }
         }
 

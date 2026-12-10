@@ -2323,7 +2323,7 @@ pub fn show(
                     break;
                 }
                 let bar_no = seg.bar + k as u32;
-                if bar_no % step == 0 {
+                if bar_no.is_multiple_of(step) {
                     let x = geom.x_abs(tick as f32);
                     ruler_painter.line_segment(
                         [
@@ -2903,14 +2903,15 @@ pub fn show(
             // A modal transform owns the keyboard: only the qualifiers
             // answer (`s` flips a Stretch to its start edge), everything
             // else is ignored — the command family never chains.
-            if keys.s && matches!(modal.kind, ModalKind::Stretch { .. }) {
-                if let ModalKind::Stretch { lo, hi, .. } = modal.kind {
-                    modal.kind = ModalKind::Stretch {
-                        edge: StretchEdge::Start,
-                        lo,
-                        hi,
-                    };
-                }
+            if keys.s
+                && matches!(modal.kind, ModalKind::Stretch { .. })
+                && let ModalKind::Stretch { lo, hi, .. } = modal.kind
+            {
+                modal.kind = ModalKind::Stretch {
+                    edge: StretchEdge::Start,
+                    lo,
+                    hi,
+                };
             }
         } else if state.knife.is_some() || state.drag.is_some() {
             // A knife stroke or a tweak drag owns the pointer; the family
@@ -3197,19 +3198,20 @@ pub fn show(
                 egui::CursorIcon::ResizeHorizontal
             }
         });
-    } else if response.hovered() && state.drag.is_none() {
-        if let Some(pos) = response.hover_pos() {
-            if state.knife_armed {
-                ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
-            } else if let Some(index) = hit_note(pos) {
-                let note = &data.notes()[index];
-                let (x0, x1) = geom.note_edges(note);
-                if edge_zone(pos.x, x0, x1).is_some() {
-                    ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
-                }
-            } else if state.mode == RollMode::Draw {
-                ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
+    } else if response.hovered()
+        && state.drag.is_none()
+        && let Some(pos) = response.hover_pos()
+    {
+        if state.knife_armed {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
+        } else if let Some(index) = hit_note(pos) {
+            let note = &data.notes()[index];
+            let (x0, x1) = geom.note_edges(note);
+            if edge_zone(pos.x, x0, x1).is_some() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
             }
+        } else if state.mode == RollMode::Draw {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
         }
     }
 
@@ -3375,112 +3377,110 @@ pub fn show(
     // point, so nothing is lost).
     if response.dragged_by(egui::PointerButton::Primary)
         && !(response.drag_started_by(egui::PointerButton::Primary) && intent.is_some())
+        && let Some(pos) = response.interact_pointer_pos()
     {
-        if let Some(pos) = response.interact_pointer_pos() {
-            if let Some(knife) = &mut state.knife {
-                // Knife stroke: the frame's segment cuts every note it
-                // crosses, where it crosses. Cuts only gather here — they
-                // land as one batch on release (see `drag_stopped`).
-                let from = knife.last;
+        if let Some(knife) = &mut state.knife {
+            // Knife stroke: the frame's segment cuts every note it
+            // crosses, where it crosses. Cuts only gather here — they
+            // land as one batch on release (see `drag_stopped`).
+            let from = knife.last;
 
-                knife.last = pos;
-                knife.path.push(pos);
-                for (index, note) in data.notes().iter().enumerate() {
-                    if knife.cuts.iter().any(|(cut, _)| *cut == index) {
-                        continue; // one cut per note per stroke
-                    }
-                    if let Some(tick) = knife_crossing(from, pos, note, &geom) {
-                        knife.cuts.push((index, tick));
-                    }
+            knife.last = pos;
+            knife.path.push(pos);
+            for (index, note) in data.notes().iter().enumerate() {
+                if knife.cuts.iter().any(|(cut, _)| *cut == index) {
+                    continue; // one cut per note per stroke
                 }
-            } else if let Some(drag) = &mut state.drag {
-                // Every branch below computes the *absolute* target the
-                // gesture is asking for, then emits only the increment
-                // still owed (`target - applied`). Commands apply relative
-                // deltas, so emitting the whole grab-relative offset every
-                // frame would compound (1 + 2 + 3 + …) and the note would
-                // run away from the pointer instead of tracking it.
-                match drag.kind {
-                    DragKind::Move { axis } => {
-                        // Uniform move of the whole selection. The delta is
-                        // clamped on the UI side so no note hits the engine's
-                        // clamp asymmetrically (that would permute the sort
-                        // and invalidate the selection).
-                        let want_start = snap.ticks(pointer_tick(pos)) - snap.ticks(drag.grab_tick);
-                        let want_note = i64::from(pointer_note(pos)) - i64::from(drag.grab_note);
-                        // An axis lock zeroes that axis' target: locking
-                        // mid-drag walks it back to the grab position (the
-                        // increment below cancels whatever was applied).
-                        let (want_start, want_note) = match axis {
-                            Some(Axis::Time) => (want_start, 0),
-                            Some(Axis::Pitch) => (0, want_note),
-                            None => (want_start, want_note),
-                        };
-                        let delta_start = want_start - drag.applied_start;
-                        let delta_note = want_note - drag.applied_note;
-                        if delta_start != 0 || delta_note != 0 {
-                            let step = clamped_move(
-                                data,
-                                &state.selection,
-                                delta_start,
-                                delta_note
-                                    .clamp(i16::from(i8::MIN) as i64, i16::from(i8::MAX) as i64)
-                                    as i8,
-                                Some(drag.gesture),
-                            );
-                            // Accumulate what was *actually* applied (the
-                            // clamp may have swallowed part of it), so the
-                            // next frame's increment stays exact.
-                            if let RollIntent::MoveNotes {
-                                delta_start,
-                                delta_note,
-                                ..
-                            } = &step
-                            {
-                                drag.applied_start += delta_start;
-                                drag.applied_note += i64::from(*delta_note);
-                            }
-                            intent = Some(step);
-                        }
-                    }
-                    DragKind::ResizeEnd => {
-                        // Drawing / right-edge trim: the grabbed note's end
-                        // follows the pointer (snapped, at least one grid
-                        // cell — past the window it grows, M10.9); the whole
-                        // selection stretches by the same delta. The start is
-                        // the frozen anchor — a right-edge trim never moves
-                        // it.
-                        let start = drag.current_start();
-                        let target = draw_end(start, pointer_tick(pos), snap);
-                        let delta = target - drag.current_end();
-                        if delta != 0 {
-                            drag.applied_end += delta;
-                            intent = Some(RollIntent::ResizeEnd {
-                                delta_ticks: delta,
-                                gesture: drag.gesture,
-                            });
-                        }
-                    }
-                    DragKind::ResizeStart => {
-                        // Left-edge trim: the grabbed note's start follows the
-                        // pointer (snapped, never past its own end); the whole
-                        // selection shifts its starts by the same delta. The
-                        // end stays put — the command mirrors the length.
-                        let end = drag.current_end();
-                        let target = trim_start(end, pointer_tick(pos), snap);
-                        let delta = target - drag.current_start();
-                        if delta != 0 {
-                            drag.applied_start += delta;
-                            intent = Some(RollIntent::ResizeStart {
-                                delta_ticks: delta,
-                                gesture: drag.gesture,
-                            });
-                        }
-                    }
+                if let Some(tick) = knife_crossing(from, pos, note, &geom) {
+                    knife.cuts.push((index, tick));
                 }
-            } else if let Some(marquee) = &mut state.marquee {
-                marquee.current = pos;
             }
+        } else if let Some(drag) = &mut state.drag {
+            // Every branch below computes the *absolute* target the
+            // gesture is asking for, then emits only the increment
+            // still owed (`target - applied`). Commands apply relative
+            // deltas, so emitting the whole grab-relative offset every
+            // frame would compound (1 + 2 + 3 + …) and the note would
+            // run away from the pointer instead of tracking it.
+            match drag.kind {
+                DragKind::Move { axis } => {
+                    // Uniform move of the whole selection. The delta is
+                    // clamped on the UI side so no note hits the engine's
+                    // clamp asymmetrically (that would permute the sort
+                    // and invalidate the selection).
+                    let want_start = snap.ticks(pointer_tick(pos)) - snap.ticks(drag.grab_tick);
+                    let want_note = i64::from(pointer_note(pos)) - i64::from(drag.grab_note);
+                    // An axis lock zeroes that axis' target: locking
+                    // mid-drag walks it back to the grab position (the
+                    // increment below cancels whatever was applied).
+                    let (want_start, want_note) = match axis {
+                        Some(Axis::Time) => (want_start, 0),
+                        Some(Axis::Pitch) => (0, want_note),
+                        None => (want_start, want_note),
+                    };
+                    let delta_start = want_start - drag.applied_start;
+                    let delta_note = want_note - drag.applied_note;
+                    if delta_start != 0 || delta_note != 0 {
+                        let step = clamped_move(
+                            data,
+                            &state.selection,
+                            delta_start,
+                            delta_note.clamp(i16::from(i8::MIN) as i64, i16::from(i8::MAX) as i64)
+                                as i8,
+                            Some(drag.gesture),
+                        );
+                        // Accumulate what was *actually* applied (the
+                        // clamp may have swallowed part of it), so the
+                        // next frame's increment stays exact.
+                        if let RollIntent::MoveNotes {
+                            delta_start,
+                            delta_note,
+                            ..
+                        } = &step
+                        {
+                            drag.applied_start += delta_start;
+                            drag.applied_note += i64::from(*delta_note);
+                        }
+                        intent = Some(step);
+                    }
+                }
+                DragKind::ResizeEnd => {
+                    // Drawing / right-edge trim: the grabbed note's end
+                    // follows the pointer (snapped, at least one grid
+                    // cell — past the window it grows, M10.9); the whole
+                    // selection stretches by the same delta. The start is
+                    // the frozen anchor — a right-edge trim never moves
+                    // it.
+                    let start = drag.current_start();
+                    let target = draw_end(start, pointer_tick(pos), snap);
+                    let delta = target - drag.current_end();
+                    if delta != 0 {
+                        drag.applied_end += delta;
+                        intent = Some(RollIntent::ResizeEnd {
+                            delta_ticks: delta,
+                            gesture: drag.gesture,
+                        });
+                    }
+                }
+                DragKind::ResizeStart => {
+                    // Left-edge trim: the grabbed note's start follows the
+                    // pointer (snapped, never past its own end); the whole
+                    // selection shifts its starts by the same delta. The
+                    // end stays put — the command mirrors the length.
+                    let end = drag.current_end();
+                    let target = trim_start(end, pointer_tick(pos), snap);
+                    let delta = target - drag.current_start();
+                    if delta != 0 {
+                        drag.applied_start += delta;
+                        intent = Some(RollIntent::ResizeStart {
+                            delta_ticks: delta,
+                            gesture: drag.gesture,
+                        });
+                    }
+                }
+            }
+        } else if let Some(marquee) = &mut state.marquee {
+            marquee.current = pos;
         }
     }
 
@@ -3545,20 +3545,20 @@ pub fn show(
         state.drag = None;
     }
 
-    if response.secondary_clicked() {
-        if let Some(pos) = response.interact_pointer_pos() {
-            if state.modal.take().is_some() || state.knife.take().is_some() || state.knife_armed {
-                // RMB cancels a modal transform or the knife (Blender), and
-                // never deletes while one is running.
-                state.knife_armed = false;
-            } else if let Some(index) = hit_note(pos) {
-                let indices = if state.selection.contains(&index) {
-                    state.selection.clone()
-                } else {
-                    vec![index]
-                };
-                intent = Some(RollIntent::DeleteNotes { indices });
-            }
+    if response.secondary_clicked()
+        && let Some(pos) = response.interact_pointer_pos()
+    {
+        if state.modal.take().is_some() || state.knife.take().is_some() || state.knife_armed {
+            // RMB cancels a modal transform or the knife (Blender), and
+            // never deletes while one is running.
+            state.knife_armed = false;
+        } else if let Some(index) = hit_note(pos) {
+            let indices = if state.selection.contains(&index) {
+                state.selection.clone()
+            } else {
+                vec![index]
+            };
+            intent = Some(RollIntent::DeleteNotes { indices });
         }
     }
 
@@ -3582,21 +3582,20 @@ pub fn show(
     if on_notes
         && (lane_response.dragged_by(egui::PointerButton::Primary)
             || lane_response.drag_started_by(egui::PointerButton::Primary))
+        && let Some(pos) = lane_response.interact_pointer_pos()
     {
-        if let Some(pos) = lane_response.interact_pointer_pos() {
-            let velocity = ((lane_rect.bottom() - pos.y) / (LANE_HEIGHT - 4.0) * 127.0)
-                .round()
-                .clamp(1.0, 127.0) as u8;
-            let updates: Vec<(usize, u8)> = if state.selection.is_empty() {
-                velocity_target(data.notes(), lane_rect, &lane_geom, pos.x)
-                    .map(|index| vec![(index, velocity)])
-                    .unwrap_or_default()
-            } else {
-                state.selection.iter().map(|i| (*i, velocity)).collect()
-            };
-            if !updates.is_empty() {
-                intent = Some(RollIntent::SetVelocities { updates });
-            }
+        let velocity = ((lane_rect.bottom() - pos.y) / (LANE_HEIGHT - 4.0) * 127.0)
+            .round()
+            .clamp(1.0, 127.0) as u8;
+        let updates: Vec<(usize, u8)> = if state.selection.is_empty() {
+            velocity_target(data.notes(), lane_rect, &lane_geom, pos.x)
+                .map(|index| vec![(index, velocity)])
+                .unwrap_or_default()
+        } else {
+            state.selection.iter().map(|i| (*i, velocity)).collect()
+        };
+        if !updates.is_empty() {
+            intent = Some(RollIntent::SetVelocities { updates });
         }
     }
 

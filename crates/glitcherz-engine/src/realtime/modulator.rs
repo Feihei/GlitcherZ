@@ -262,13 +262,12 @@ impl ModulatorProcessor {
                     }
                     0.0
                 };
-                if mix > 0.0 {
-                    if let Some(sample) = buffer
+                if mix > 0.0
+                    && let Some(sample) = buffer
                         .channel_mut(ch)
                         .and_then(|channel| channel.get_mut(index))
-                    {
-                        *sample = input * (1.0 - mix) + wet * mix;
-                    }
+                {
+                    *sample = input * (1.0 - mix) + wet * mix;
                 }
             }
         }

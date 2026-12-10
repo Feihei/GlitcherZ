@@ -215,10 +215,10 @@ impl<'a> PluginAudioProcessor<'a, SineShared, SineMainThread<'a>> for SineAudio<
                 self.gate = true;
             } else if event.as_event::<NoteOffEvent>().is_some() {
                 self.gate = false;
-            } else if let Some(param) = event.as_event::<ParamValueEvent>() {
-                if param.param_id().map(|id| id.get()) == Some(AMPLITUDE_PARAM_ID) {
-                    self.shared.set_amplitude(param.value());
-                }
+            } else if let Some(param) = event.as_event::<ParamValueEvent>()
+                && param.param_id().map(|id| id.get()) == Some(AMPLITUDE_PARAM_ID)
+            {
+                self.shared.set_amplitude(param.value());
             }
         }
 
@@ -274,10 +274,10 @@ impl PluginAudioProcessorParams for SineAudio<'_> {
         output_parameter_changes: &mut OutputEvents,
     ) {
         for event in input_parameter_changes.iter() {
-            if let Some(param) = event.as_event::<ParamValueEvent>() {
-                if param.param_id().map(|id| id.get()) == Some(AMPLITUDE_PARAM_ID) {
-                    self.shared.set_amplitude(param.value());
-                }
+            if let Some(param) = event.as_event::<ParamValueEvent>()
+                && param.param_id().map(|id| id.get()) == Some(AMPLITUDE_PARAM_ID)
+            {
+                self.shared.set_amplitude(param.value());
             }
         }
         self.shared
@@ -364,10 +364,10 @@ impl PluginMainThreadParams for SineMainThread<'_> {
         output_parameter_changes: &mut OutputEvents,
     ) {
         for event in input_parameter_changes.iter() {
-            if let Some(param) = event.as_event::<ParamValueEvent>() {
-                if param.param_id().map(|id| id.get()) == Some(AMPLITUDE_PARAM_ID) {
-                    self.shared.set_amplitude(param.value());
-                }
+            if let Some(param) = event.as_event::<ParamValueEvent>()
+                && param.param_id().map(|id| id.get()) == Some(AMPLITUDE_PARAM_ID)
+            {
+                self.shared.set_amplitude(param.value());
             }
         }
         // Report pending GUI edits: the host called flush in response to

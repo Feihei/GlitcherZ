@@ -209,7 +209,9 @@ fn interleave_frames(interleaved: &[f32], channels: usize) -> Vec<StereoFrame> {
     match channels {
         1 => interleaved.iter().map(|&v| [v, v]).collect(),
         _ => interleaved
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|pair| [pair[0], pair[1]])
             .collect(),
     }

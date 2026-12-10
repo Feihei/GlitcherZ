@@ -93,7 +93,11 @@ fn frame_amplitude(frame: usize, k: usize) -> f32 {
         // Triangle: odd partials with 1/k² and alternating sign.
         1 => {
             if k % 2 == 1 {
-                let sign = if ((k - 1) / 2) % 2 == 0 { 1.0 } else { -1.0 };
+                let sign = if ((k - 1) / 2).is_multiple_of(2) {
+                    1.0
+                } else {
+                    -1.0
+                };
                 sign / (kf * kf)
             } else {
                 0.0

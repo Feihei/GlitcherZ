@@ -627,10 +627,10 @@ impl GlitcherZApp {
             .map(|n| n.node_id())
             .collect();
         for doc_id in &doc_ids {
-            if let Some(&engine_id) = self.node_map.get(doc_id) {
-                if !self.engine.remove_node(engine_id) {
-                    log::warn!("Track node {engine_id} removal failed");
-                }
+            if let Some(&engine_id) = self.node_map.get(doc_id)
+                && !self.engine.remove_node(engine_id)
+            {
+                log::warn!("Track node {engine_id} removal failed");
             }
             self.node_map.remove(doc_id);
             self.effect_meters.remove(doc_id);
@@ -754,12 +754,11 @@ impl GlitcherZApp {
             .cloned()
             .expect("just pushed");
         self.install_node(&node_doc, sample_rate);
-        if let Some((mixer_doc, ch)) = wire {
-            if let (Some(&audio_e), Some(&mixer_e)) =
+        if let Some((mixer_doc, ch)) = wire
+            && let (Some(&audio_e), Some(&mixer_e)) =
                 (self.node_map.get(&node_id), self.node_map.get(&mixer_doc))
-            {
-                self.engine.connect_nodes(audio_e, mixer_e, ch);
-            }
+        {
+            self.engine.connect_nodes(audio_e, mixer_e, ch);
         }
         self.send_audio_clips_for_track(track);
         self.session.resume_history();

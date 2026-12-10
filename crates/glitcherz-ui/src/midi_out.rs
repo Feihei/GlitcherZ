@@ -266,10 +266,9 @@ impl GlitcherZApp {
                         .button("All Notes Off")
                         .on_hover_text("Silence every connected device now")
                         .clicked()
+                        && let Some(hub) = self.engine.midi_output()
                     {
-                        if let Some(hub) = self.engine.midi_output() {
-                            hub.all_notes_off();
-                        }
+                        hub.all_notes_off();
                     }
                     if ui
                         .button("Refresh")

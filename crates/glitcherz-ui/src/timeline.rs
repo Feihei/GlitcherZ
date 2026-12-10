@@ -2157,8 +2157,8 @@ pub fn show(
                         .then_some(index)
                 })
             };
-            if response.drag_started_by(egui::PointerButton::Primary) {
-                if let Some(pos) = response.interact_pointer_pos() {
+            if response.drag_started_by(egui::PointerButton::Primary)
+                && let Some(pos) = response.interact_pointer_pos() {
                     if let Some(index) = meter_hit(pos.x) {
                         // Met M5a: dragging a meter capsule wins over the
                         // loop / seek gestures.
@@ -2185,7 +2185,6 @@ pub fn show(
                         }
                     }
                 }
-            }
             if response.dragged_by(egui::PointerButton::Primary)
                 && state.loop_drag.is_none()
                 && let Some(pos) = response.interact_pointer_pos()
@@ -2752,8 +2751,8 @@ pub fn show(
             }
             let ptr = ui.ctx().pointer_hover_pos();
             if state.modal_cancel || state.modal_confirm {
-                if state.modal_confirm {
-                    if let Some(m) = &state.modal {
+                if state.modal_confirm
+                    && let Some(m) = &state.modal {
                         match m.kind {
                             ModalKind::Grab { .. } | ModalKind::Duplicate { .. } => {
                                 if let Some(moves) = grab_targets(
@@ -2906,7 +2905,6 @@ pub fn show(
                             }
                         }
                     }
-                }
                 state.modal = None;
                 state.modal_confirm = false;
                 state.modal_cancel = false;
@@ -4112,20 +4110,21 @@ fn lane_row<T: Placement>(
 
     // Knife preview: while armed, mark where the cut would land (the
     // snapped line through the hovered lane).
-    if state.knife_armed && response.hovered() {
-        if let Some(pos) = response.hover_pos() {
-            let tick = tick_at(pos.x);
-            let edges = hit_clip(clips, tick, sec_per_tick)
-                .map(|index| content_edges(&clips[index]))
-                .unwrap_or_default();
-            let at = snap_with_magnet(meter, tick, snap, &edges, px_per_tick);
-            let x = lane.left() + at as f32 * px_per_tick;
-            painter.line_segment(
-                [pos2(x, lane.top()), pos2(x, lane.bottom())],
-                Stroke::new(1.5, Color32::from_rgb(240, 190, 80)),
-            );
-            ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
-        }
+    if state.knife_armed
+        && response.hovered()
+        && let Some(pos) = response.hover_pos()
+    {
+        let tick = tick_at(pos.x);
+        let edges = hit_clip(clips, tick, sec_per_tick)
+            .map(|index| content_edges(&clips[index]))
+            .unwrap_or_default();
+        let at = snap_with_magnet(meter, tick, snap, &edges, px_per_tick);
+        let x = lane.left() + at as f32 * px_per_tick;
+        painter.line_segment(
+            [pos2(x, lane.top()), pos2(x, lane.bottom())],
+            Stroke::new(1.5, Color32::from_rgb(240, 190, 80)),
+        );
+        ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
     }
 
     // I6: show the resize cursor over either edge so the head handle is
@@ -4164,70 +4163,71 @@ fn lane_row<T: Placement>(
     // Double-click: open the clip's editor, or insert a new clip on empty
     // space. Not while a modal owns the pointer.
 
-    if response.double_clicked() && state.modal.is_none() {
-        if let Some(pos) = response.interact_pointer_pos() {
-            let tick = tick_at(pos.x);
-            if let Some(index) = hit_clip(clips, tick, sec_per_tick) {
-                // W3a: Alt+double-click renames instead of opening the
-                // editor (same modifier family as the rest of the view).
-                if ui.input(|i| i.modifiers.alt) {
-                    state.clip_rename = Some((
-                        ClipSel {
-                            lane: lane_kind,
-                            track,
-                            clip: index,
-                        },
-                        clips[index].name().to_owned(),
-                    ));
-                    state.clip_rename_focus = true;
-                } else {
-                    match row {
-                        RowKind::Midi(t) => actions.push(TimelineAction::OpenMidiEditor {
-                            track: t,
-                            clip: index,
-                        }),
-                        // U12: a control clip's curve is edited in the Edit tab (no
-                        // inline band anymore).
-                        RowKind::Control(t) => actions.push(TimelineAction::OpenControlEditor {
-                            track: t,
-                            clip: index,
-                        }),
-                        // U6 D2: audio clips have no editor — the double-click
-                        // selects the track (highlight + `- Audio` target).
-                        RowKind::Audio(t) => {
-                            actions.push(TimelineAction::SelectAudioTrack(t));
-                        }
+    if response.double_clicked()
+        && state.modal.is_none()
+        && let Some(pos) = response.interact_pointer_pos()
+    {
+        let tick = tick_at(pos.x);
+        if let Some(index) = hit_clip(clips, tick, sec_per_tick) {
+            // W3a: Alt+double-click renames instead of opening the
+            // editor (same modifier family as the rest of the view).
+            if ui.input(|i| i.modifiers.alt) {
+                state.clip_rename = Some((
+                    ClipSel {
+                        lane: lane_kind,
+                        track,
+                        clip: index,
+                    },
+                    clips[index].name().to_owned(),
+                ));
+                state.clip_rename_focus = true;
+            } else {
+                match row {
+                    RowKind::Midi(t) => actions.push(TimelineAction::OpenMidiEditor {
+                        track: t,
+                        clip: index,
+                    }),
+                    // U12: a control clip's curve is edited in the Edit tab (no
+                    // inline band anymore).
+                    RowKind::Control(t) => actions.push(TimelineAction::OpenControlEditor {
+                        track: t,
+                        clip: index,
+                    }),
+                    // U6 D2: audio clips have no editor — the double-click
+                    // selects the track (highlight + `- Audio` target).
+                    RowKind::Audio(t) => {
+                        actions.push(TimelineAction::SelectAudioTrack(t));
                     }
                 }
-            } else if clips.len() < MAX_CLIPS_PER_TRACK {
-                let start = snap.at(meter, tick);
-                let bound = ARRANGEMENT_LIMIT_TICKS - meter.ticks_per_bar_at(start).max(1);
-                let start = start.min(bound);
-                if let RowKind::Audio(t) = row {
-                    // U6 D2: an empty audio lane asks for a wav — the caller
-                    // opens the file dialog and creates the clip.
-                    actions.push(TimelineAction::AddAudioClip {
-                        track: t,
-                        start_ticks: start,
-                    });
-                } else {
-                    let lane = row.lane();
-                    let track = row.track();
-                    // 2026-11-04: the inserted clip is selected right away so
-                    // G / T / Shift+D work on it without an extra pick. The
-                    // op pushes the clip, so its index is the current length.
-                    let clip = clips.len();
-                    actions.push(TimelineAction::AddClip {
-                        lane,
-                        track,
-                        start_ticks: start,
-                    });
-                    state.selection = vec![ClipSel { lane, track, clip }];
-                    // The second press may have started a rubber band; the
-                    // inserted clip's selection must survive the release.
-                    state.marquee = None;
-                    state.marquee_ending = false;
-                }
+            }
+        } else if clips.len() < MAX_CLIPS_PER_TRACK {
+            let start = snap.at(meter, tick);
+            let bound = ARRANGEMENT_LIMIT_TICKS - meter.ticks_per_bar_at(start).max(1);
+            let start = start.min(bound);
+            if let RowKind::Audio(t) = row {
+                // U6 D2: an empty audio lane asks for a wav — the caller
+                // opens the file dialog and creates the clip.
+                actions.push(TimelineAction::AddAudioClip {
+                    track: t,
+                    start_ticks: start,
+                });
+            } else {
+                let lane = row.lane();
+                let track = row.track();
+                // 2026-11-04: the inserted clip is selected right away so
+                // G / T / Shift+D work on it without an extra pick. The
+                // op pushes the clip, so its index is the current length.
+                let clip = clips.len();
+                actions.push(TimelineAction::AddClip {
+                    lane,
+                    track,
+                    start_ticks: start,
+                });
+                state.selection = vec![ClipSel { lane, track, clip }];
+                // The second press may have started a rubber band; the
+                // inserted clip's selection must survive the release.
+                state.marquee = None;
+                state.marquee_ending = false;
             }
         }
     }
@@ -4345,19 +4345,93 @@ fn lane_row<T: Placement>(
         }
     }
 
-    if response.dragged_by(egui::PointerButton::Primary) {
-        if let Some(pos) = response.interact_pointer_pos() {
-            if let Some(m) = state.marquee.as_mut() {
-                m.current = pos;
-            } else {
-                match state.drag {
-                    Some(Drag::Move {
-                        clip, grab_ticks, ..
-                    }) if clip < clips.len() => {
-                        let span = clips[clip].span(sec_per_tick);
-                        let limit = ARRANGEMENT_LIMIT_TICKS - span;
-                        let start = snap.at(meter, tick_at(pos.x) - grab_ticks).min(limit);
-                        if clips[clip].start() != start {
+    if response.dragged_by(egui::PointerButton::Primary)
+        && let Some(pos) = response.interact_pointer_pos()
+    {
+        if let Some(m) = state.marquee.as_mut() {
+            m.current = pos;
+        } else {
+            match state.drag {
+                Some(Drag::Move {
+                    clip, grab_ticks, ..
+                }) if clip < clips.len() => {
+                    let span = clips[clip].span(sec_per_tick);
+                    let limit = ARRANGEMENT_LIMIT_TICKS - span;
+                    let start = snap.at(meter, tick_at(pos.x) - grab_ticks).min(limit);
+                    if clips[clip].start() != start {
+                        let lane = row.lane();
+                        let track = row.track();
+                        actions.push(TimelineAction::MoveResizeClip {
+                            lane,
+                            track,
+                            clip,
+                            start_ticks: start,
+                            span_ticks: span,
+                            loop_ticks: None,
+                        });
+                    }
+                }
+                Some(Drag::Resize {
+                    clip,
+                    edge,
+                    origin_start,
+                    origin_span,
+                    ..
+                }) if clip < clips.len() => match edge {
+                    ResizeEdge::Start => {
+                        // I6 + F-041 M10.7: the left edge adjusts the head
+                        // trim both ways — deeper to the right, restore to
+                        // the left (bounded by the data start in the model
+                        // layer). Grid-snapped with the content magnet
+                        // (F-045 D6), never closer than one beat to the
+                        // tail.
+                        let new_start = trim_head_start(
+                            tick_at(pos.x),
+                            origin_start,
+                            origin_span,
+                            meter,
+                            snap,
+                            &content_edges(&clips[clip]),
+                            px_per_tick,
+                        );
+                        let delta = i64::from(new_start) - i64::from(origin_start);
+                        if delta != 0 {
+                            actions.push(TimelineAction::TrimClipHead {
+                                lane: row.lane(),
+                                track: row.track(),
+                                clip,
+                                delta_ticks: delta,
+                            });
+                        }
+                    }
+                    ResizeEdge::End => {
+                        let start = clips[clip].start();
+                        let limit = ARRANGEMENT_LIMIT_TICKS - start;
+                        // The edge is snapped in ABSOLUTE ticks and then
+                        // expressed as a span: a musical grid is anchored
+                        // to its meter segment, so snapping the local
+                        // length would anchor it to the clip start instead.
+                        // F-045 D6: a nearby note-off wins over the grid.
+                        let edge_abs = snap_with_magnet(
+                            meter,
+                            tick_at(pos.x),
+                            snap,
+                            &content_edges(&clips[clip]),
+                            px_per_tick,
+                        );
+                        let edge = edge_abs.saturating_sub(start);
+                        // F-045 D10: the structural floor is one beat here
+                        // too, so a short clip stays usable at fast tempos.
+                        let min_span = meter.ticks_per_beat_at(start).max(1);
+                        let edge = edge.clamp(min_span, limit.max(min_span));
+                        // 2026-11-04: the plain right edge extends/trims
+                        // the clip time. A single-period clip grows its
+                        // content with the container; a tiled clip keeps
+                        // its repeat count and scales its period. The
+                        // origin snapshot avoids drift across the
+                        // per-frame updates.
+                        let span = edge;
+                        if clips[clip].span(sec_per_tick) != span {
                             let lane = row.lane();
                             let track = row.track();
                             actions.push(TimelineAction::MoveResizeClip {
@@ -4370,117 +4444,42 @@ fn lane_row<T: Placement>(
                             });
                         }
                     }
-                    Some(Drag::Resize {
-                        clip,
-                        edge,
-                        origin_start,
-                        origin_span,
-                        ..
-                    }) if clip < clips.len() => match edge {
-                        ResizeEdge::Start => {
-                            // I6 + F-041 M10.7: the left edge adjusts the head
-                            // trim both ways — deeper to the right, restore to
-                            // the left (bounded by the data start in the model
-                            // layer). Grid-snapped with the content magnet
-                            // (F-045 D6), never closer than one beat to the
-                            // tail.
-                            let new_start = trim_head_start(
-                                tick_at(pos.x),
-                                origin_start,
-                                origin_span,
-                                meter,
-                                snap,
-                                &content_edges(&clips[clip]),
-                                px_per_tick,
-                            );
-                            let delta = i64::from(new_start) - i64::from(origin_start);
-                            if delta != 0 {
-                                actions.push(TimelineAction::TrimClipHead {
-                                    lane: row.lane(),
-                                    track: row.track(),
-                                    clip,
-                                    delta_ticks: delta,
-                                });
-                            }
+                },
+                // F-056: the handle position *is* the fade length, so the
+                // pointer maps straight onto seconds from the clip edge.
+                Some(Drag::Fade {
+                    clip,
+                    edge,
+                    start_ticks,
+                    span_secs,
+                    ..
+                }) if clip < clips.len() => {
+                    let span_ticks = clips[clip].span(sec_per_tick);
+                    let tick = tick_at(pos.x);
+                    let secs = match edge {
+                        FadeEdge::In => (tick - start_ticks as f32) as f64 * sec_per_tick,
+                        FadeEdge::Out => {
+                            (start_ticks as f32 + span_ticks as f32 - tick) as f64 * sec_per_tick
                         }
-                        ResizeEdge::End => {
-                            let start = clips[clip].start();
-                            let limit = ARRANGEMENT_LIMIT_TICKS - start;
-                            // The edge is snapped in ABSOLUTE ticks and then
-                            // expressed as a span: a musical grid is anchored
-                            // to its meter segment, so snapping the local
-                            // length would anchor it to the clip start instead.
-                            // F-045 D6: a nearby note-off wins over the grid.
-                            let edge_abs = snap_with_magnet(
-                                meter,
-                                tick_at(pos.x),
-                                snap,
-                                &content_edges(&clips[clip]),
-                                px_per_tick,
-                            );
-                            let edge = edge_abs.saturating_sub(start);
-                            // F-045 D10: the structural floor is one beat here
-                            // too, so a short clip stays usable at fast tempos.
-                            let min_span = meter.ticks_per_beat_at(start).max(1);
-                            let edge = edge.clamp(min_span, limit.max(min_span));
-                            // 2026-11-04: the plain right edge extends/trims
-                            // the clip time. A single-period clip grows its
-                            // content with the container; a tiled clip keeps
-                            // its repeat count and scales its period. The
-                            // origin snapshot avoids drift across the
-                            // per-frame updates.
-                            let span = edge;
-                            if clips[clip].span(sec_per_tick) != span {
-                                let lane = row.lane();
-                                let track = row.track();
-                                actions.push(TimelineAction::MoveResizeClip {
-                                    lane,
-                                    track,
-                                    clip,
-                                    start_ticks: start,
-                                    span_ticks: span,
-                                    loop_ticks: None,
-                                });
-                            }
-                        }
-                    },
-                    // F-056: the handle position *is* the fade length, so the
-                    // pointer maps straight onto seconds from the clip edge.
-                    Some(Drag::Fade {
-                        clip,
-                        edge,
-                        start_ticks,
-                        span_secs,
-                        ..
-                    }) if clip < clips.len() => {
-                        let span_ticks = clips[clip].span(sec_per_tick);
-                        let tick = tick_at(pos.x);
-                        let secs = match edge {
-                            FadeEdge::In => (tick - start_ticks as f32) as f64 * sec_per_tick,
-                            FadeEdge::Out => {
-                                (start_ticks as f32 + span_ticks as f32 - tick) as f64
-                                    * sec_per_tick
-                            }
-                        };
-                        // A fade can cover the clip but never run past it.
-                        let secs = secs.clamp(0.0, span_secs);
-                        let (mut fade_in, mut fade_out) = clips[clip].fades();
-                        match edge {
-                            FadeEdge::In => fade_in = secs,
-                            FadeEdge::Out => fade_out = secs,
-                        }
-                        if (fade_in, fade_out) != clips[clip].fades() {
-                            actions.push(TimelineAction::SetClipFade {
-                                lane: row.lane(),
-                                track: row.track(),
-                                clip,
-                                fade_in_s: fade_in,
-                                fade_out_s: fade_out,
-                            });
-                        }
+                    };
+                    // A fade can cover the clip but never run past it.
+                    let secs = secs.clamp(0.0, span_secs);
+                    let (mut fade_in, mut fade_out) = clips[clip].fades();
+                    match edge {
+                        FadeEdge::In => fade_in = secs,
+                        FadeEdge::Out => fade_out = secs,
                     }
-                    _ => {}
+                    if (fade_in, fade_out) != clips[clip].fades() {
+                        actions.push(TimelineAction::SetClipFade {
+                            lane: row.lane(),
+                            track: row.track(),
+                            clip,
+                            fade_in_s: fade_in,
+                            fade_out_s: fade_out,
+                        });
+                    }
                 }
+                _ => {}
             }
         }
     }
@@ -4550,21 +4549,20 @@ fn lane_row<T: Placement>(
         && !response.double_clicked()
         && !state.knife_armed
         && state.modal.is_none()
+        && let Some(pos) = response.interact_pointer_pos()
     {
-        if let Some(pos) = response.interact_pointer_pos() {
-            let shift = ui.ctx().input(|i| i.modifiers.shift);
-            let ctrl = ui.ctx().input(crate::mod_keys::mod1_held);
-            // W3b: Alt keeps the selection on the clicked clip only.
-            state.break_group = ui.ctx().input(|i| i.modifiers.alt);
-            match hit_clip(clips, tick_at(pos.x), sec_per_tick) {
-                Some(index) => {
-                    select_clip_click(state, clips, lane_kind, track, index, shift, ctrl, false);
-                }
-                None if shift || ctrl => {}
-                None => {
-                    state.selection.clear();
-                    state.selection_anchor = None;
-                }
+        let shift = ui.ctx().input(|i| i.modifiers.shift);
+        let ctrl = ui.ctx().input(crate::mod_keys::mod1_held);
+        // W3b: Alt keeps the selection on the clicked clip only.
+        state.break_group = ui.ctx().input(|i| i.modifiers.alt);
+        match hit_clip(clips, tick_at(pos.x), sec_per_tick) {
+            Some(index) => {
+                select_clip_click(state, clips, lane_kind, track, index, shift, ctrl, false);
+            }
+            None if shift || ctrl => {}
+            None => {
+                state.selection.clear();
+                state.selection_anchor = None;
             }
         }
     }
@@ -4597,29 +4595,28 @@ fn lane_row<T: Placement>(
     if response.secondary_clicked() && state.modal.is_none() {
         if state.knife_armed {
             state.knife_armed = false;
-        } else if let Some(pos) = response.interact_pointer_pos() {
-            if state.marquee.take().is_none() {
-                if let Some(index) = hit_clip(clips, tick_at(pos.x), sec_per_tick) {
-                    state.drag = None;
-                    if state.head_trim.take().is_some() {
-                        actions.push(TimelineAction::EndClipTrim);
-                    }
-                    // D9: a right-click inside the selection keeps it — the
-                    // menu acts on the whole selection — while a click on a
-                    // clip outside it makes that clip the selection first.
-                    let sel = ClipSel {
-                        lane: lane_kind,
-                        track,
-                        clip: index,
-                    };
-                    if !state.selection.contains(&sel) {
-                        state.selection = vec![sel];
-                        state.selection_anchor = Some(sel);
-                        state.break_group = false;
-                    }
-                    state.clip_menu = Some(pos);
-                }
+        } else if let Some(pos) = response.interact_pointer_pos()
+            && state.marquee.take().is_none()
+            && let Some(index) = hit_clip(clips, tick_at(pos.x), sec_per_tick)
+        {
+            state.drag = None;
+            if state.head_trim.take().is_some() {
+                actions.push(TimelineAction::EndClipTrim);
             }
+            // D9: a right-click inside the selection keeps it — the
+            // menu acts on the whole selection — while a click on a
+            // clip outside it makes that clip the selection first.
+            let sel = ClipSel {
+                lane: lane_kind,
+                track,
+                clip: index,
+            };
+            if !state.selection.contains(&sel) {
+                state.selection = vec![sel];
+                state.selection_anchor = Some(sel);
+                state.break_group = false;
+            }
+            state.clip_menu = Some(pos);
         }
     }
 
@@ -4725,12 +4722,10 @@ fn lane_row<T: Placement>(
         let f2 = ui
             .ctx()
             .input_mut(|i| i.consume_key(Modifiers::NONE, Key::F2));
-        if f2 {
-            if let Some(target) = clip_rename_target(&state.selection, lane_kind, track, clips) {
-                state.clip_rename = Some(target);
-                state.clip_rename_focus = true;
-                state.modal = None;
-            }
+        if f2 && let Some(target) = clip_rename_target(&state.selection, lane_kind, track, clips) {
+            state.clip_rename = Some(target);
+            state.clip_rename_focus = true;
+            state.modal = None;
         }
         // W3b: mod1+G groups the selection (cross-track / cross-lane),
         // mod1+Shift+G dissolves every group it touches.
@@ -4760,19 +4755,19 @@ fn lane_row<T: Placement>(
         // X / Y lock an axis mid-modal (Blender convention, unified with
         // the roll): X = time only, Y = rows only. The same key again
         // releases the lock; the other axis takes over.
-        if x || y {
-            if let Some(modal) = &mut state.modal {
-                let axis = if x { Axis::Time } else { Axis::Row };
-                match &mut modal.kind {
-                    ModalKind::Grab { locked } | ModalKind::Duplicate { locked } => {
-                        *locked = if *locked == Some(axis) {
-                            None
-                        } else {
-                            Some(axis)
-                        };
-                    }
-                    ModalKind::Stretch { .. } | ModalKind::Tile => {}
+        if (x || y)
+            && let Some(modal) = &mut state.modal
+        {
+            let axis = if x { Axis::Time } else { Axis::Row };
+            match &mut modal.kind {
+                ModalKind::Grab { locked } | ModalKind::Duplicate { locked } => {
+                    *locked = if *locked == Some(axis) {
+                        None
+                    } else {
+                        Some(axis)
+                    };
                 }
+                ModalKind::Stretch { .. } | ModalKind::Tile => {}
             }
         }
         // A live modal owns the keyboard: only the qualifiers answer —

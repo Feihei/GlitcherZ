@@ -617,10 +617,10 @@ fn spawn_instrument<M: Media>(
             },
         ) {
             Ok(mut instance) => {
-                if policy.live() {
-                    if let Ok(blob) = instance.guard.save_state() {
-                        info.default_state = Some(blob);
-                    }
+                if policy.live()
+                    && let Ok(blob) = instance.guard.save_state()
+                {
+                    info.default_state = Some(blob);
                 }
                 if !state.is_empty()
                     && let Err(err) = instance.guard.load_state(state)
@@ -665,10 +665,10 @@ fn spawn_instrument<M: Media>(
             },
         ) {
             Ok(instance) => {
-                if policy.live() {
-                    if let Ok(blob) = instance.guard.save_state() {
-                        info.default_state = Some(blob);
-                    }
+                if policy.live()
+                    && let Ok(blob) = instance.guard.save_state()
+                {
+                    info.default_state = Some(blob);
                 }
                 if !state.is_empty()
                     && let Err(err) = instance.guard.load_state(state)
@@ -1401,7 +1401,9 @@ mod tests {
             .position(|w| w == b"data")
             .expect("wav has no data chunk");
         let samples: Vec<f32> = bytes[pos + 8..]
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|pair| i16::from_le_bytes([pair[0], pair[1]]) as f32 / 32768.0)
             .collect();
         if samples.is_empty() {
@@ -1664,7 +1666,9 @@ mod tests {
             .position(|w| w == b"data")
             .expect("wav has no data chunk");
         let samples: Vec<f32> = bytes[pos + 8..]
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|pair| i16::from_le_bytes([pair[0], pair[1]]) as f32 / 32768.0)
             .collect();
         if samples.is_empty() {

@@ -594,26 +594,26 @@ impl IAudioProcessorTrait for SineComponent {
             bus.silenceFlags = 0;
 
             // Consume host events (NoteOn/NoteOff).
-            if !data.inputEvents.is_null() {
-                if let Some(events) = ComRef::<Vst::IEventList>::from_raw(data.inputEvents) {
-                    let count = events.getEventCount();
-                    for index in 0..count {
-                        let mut event: Vst::Event = std::mem::zeroed();
-                        if events.getEvent(index, &mut event) == Steinberg::kResultOk {
-                            match to_enum(event.r#type as i32) {
-                                Vst::Event_::EventTypes_::kNoteOnEvent => {
-                                    let note_on = &event.__field0.noteOn;
-                                    self.note_on.store(true, Ordering::Relaxed);
-                                    set_f32_bits_cell(&self.velocity_bits, note_on.velocity);
-                                    // Reset the phase to keep tests
-                                    // deterministic.
-                                    self.phase_bits.store(0.0_f32.to_bits(), Ordering::Relaxed);
-                                }
-                                Vst::Event_::EventTypes_::kNoteOffEvent => {
-                                    self.note_on.store(false, Ordering::Relaxed);
-                                }
-                                _ => {}
+            if !data.inputEvents.is_null()
+                && let Some(events) = ComRef::<Vst::IEventList>::from_raw(data.inputEvents)
+            {
+                let count = events.getEventCount();
+                for index in 0..count {
+                    let mut event: Vst::Event = std::mem::zeroed();
+                    if events.getEvent(index, &mut event) == Steinberg::kResultOk {
+                        match to_enum(event.r#type as i32) {
+                            Vst::Event_::EventTypes_::kNoteOnEvent => {
+                                let note_on = &event.__field0.noteOn;
+                                self.note_on.store(true, Ordering::Relaxed);
+                                set_f32_bits_cell(&self.velocity_bits, note_on.velocity);
+                                // Reset the phase to keep tests
+                                // deterministic.
+                                self.phase_bits.store(0.0_f32.to_bits(), Ordering::Relaxed);
                             }
+                            Vst::Event_::EventTypes_::kNoteOffEvent => {
+                                self.note_on.store(false, Ordering::Relaxed);
+                            }
+                            _ => {}
                         }
                     }
                 }
@@ -621,31 +621,28 @@ impl IAudioProcessorTrait for SineComponent {
 
             // Consume host parameter changes (id 1 = normalized gain; the
             // last point in the queue wins).
-            if !data.inputParameterChanges.is_null() {
-                if let Some(changes) =
+            if !data.inputParameterChanges.is_null()
+                && let Some(changes) =
                     ComRef::<Vst::IParameterChanges>::from_raw(data.inputParameterChanges)
-                {
-                    let queues = changes.getParameterCount();
-                    for queue_index in 0..queues {
-                        let Some(queue) = ComRef::<Vst::IParamValueQueue>::from_raw(
-                            changes.getParameterData(queue_index),
-                        ) else {
-                            continue;
-                        };
-                        if queue.getParameterId() != 1 {
-                            continue;
-                        }
-                        let points = queue.getPointCount();
-                        if points <= 0 {
-                            continue;
-                        }
-                        let mut offset = 0i32;
-                        let mut value = 0f64;
-                        if queue.getPoint(points - 1, &mut offset, &mut value)
-                            == Steinberg::kResultOk
-                        {
-                            self.gain_bits.store(value.to_bits(), Ordering::Relaxed);
-                        }
+            {
+                let queues = changes.getParameterCount();
+                for queue_index in 0..queues {
+                    let Some(queue) = ComRef::<Vst::IParamValueQueue>::from_raw(
+                        changes.getParameterData(queue_index),
+                    ) else {
+                        continue;
+                    };
+                    if queue.getParameterId() != 1 {
+                        continue;
+                    }
+                    let points = queue.getPointCount();
+                    if points <= 0 {
+                        continue;
+                    }
+                    let mut offset = 0i32;
+                    let mut value = 0f64;
+                    if queue.getPoint(points - 1, &mut offset, &mut value) == Steinberg::kResultOk {
+                        self.gain_bits.store(value.to_bits(), Ordering::Relaxed);
                     }
                 }
             }
