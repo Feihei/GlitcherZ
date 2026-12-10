@@ -2118,6 +2118,6 @@ plan.md 此后只保留未完成项与活跃系列；下列系列的实施记录
 - **引擎一致性走 reorder 的路**：不新增引擎 API——文档删项 + 后方索引前移（节点 `track` 字段 / `MidiTrack` / `AutoTrack` / `TrackIn` / `MixerChannel` 出线各自重编号，排除范围与 reorder 一致），然后 `apply_document()` 全量重建（undo/redo 同一条路径）。`remove_last_*` 收敛为对任意索引版的委托。
 - **发现并修复 reorder_midi_track 的潜在错位**：`apply_document` 不重推 sequencer 的 MIDI clip 表（引擎表按轨经结构队列逐轨替换），重排后引擎仍按旧顺序发声。现在删除与重排后都逐轨补发 `send_track_clips`（控制轨的 `send_control_clips` 补发是 reorder_control_track 既有做法）。
 - **mixer 通道**：`mixer_remove_channel(mixer_doc, index)`——占用检查按 index；`channel == index` 的自动化线删除、`> index` 重编号；被删通道驱动的控制轨 `clear_auto_route`；引擎重建让音频连线与通道参数落位。`- Ch` 与 patch 的 `- Ch` 走 `mixer_remove_last_channel` 委托。
-- **UI**：timeline 轨道头名字格右侧小 `×`（与名字格共享 HEADER_WIDTH 足迹，重命名编辑态不显示）→ `TimelineAction::RemoveTrack { lane, track }`；mixer 通道条 S/M 旁加 `×`（删除被拒时沿用占用/下限提示）。
+- **UI**：timeline 轨道头名字格右侧小 `×`（与名字格共享 HEADER_WIDTH 足迹，重命名编辑态不显示）→ `TimelineAction::RemoveTrack { lane, track }`；mixer 通道条 S/M 旁加 `×`（删除被拒时沿用占用/下限提示）。**旧的 remove-last / remove-selected 按钮整体移除**（工具栏 `- MIDI` / `- Curve` / `- Audio`、mixer `- Ch`、patch 节点 `- MIDI` / `- Curve` / `- Audio` / `- Slot`）：`+` 保留，删除只留每条轨/通道自己的 `×`；对应 `RemoveLast*` / `RemoveControlTrack` / `RemoveMixerSlot` action 与三个 remove-last 委托函数一并删除，协议测试改为断言单按钮行。
 - **应用层索引**：选中轨 / roll context / 时间轴选择 / `edit_selection` 快照跟随重编号，落在被删轨的成员丢弃（context 含被删轨成员则 `edit_clip = None`）——与 reorder 的 remap 同构。
 - **门禁**：`cargo fmt` / `cargo clippy --workspace --all-targets -D warnings` / `cargo test --workspace`（见提交记录）。

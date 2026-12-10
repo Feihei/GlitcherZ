@@ -210,11 +210,23 @@ impl Fixture {
     /// focus survives the settling frames afterwards (the frame after the
     /// click hides the "no keyboard focus" chip — a parent-ui widget
     /// disappearing). Returns the lane y.
+    ///
+    /// The whole panel holds keyboard focus through the lane-anchor surface,
+    /// so a click in the gaps *between* chrome and the rows "holds focus"
+    /// too — the y must additionally land inside an actual lane row's rect
+    /// (the row ids are pinned, so reading them back is stable; the toolbars
+    /// above resized more than once, and a y found only by the panel-wide
+    /// focus would drift out of the first row and silently probe the ruler).
     fn click_into_a_lane(&mut self) -> f32 {
         let mut y = 60.0;
         while y < 560.0 {
             self.click(egui::pos2(LANE_X, y));
-            if self.owns_focus() {
+            let in_lane_row = (0..8usize).any(|i| {
+                self.ctx
+                    .read_response(egui::Id::unique("glitcherz_timeline_row").with((false, i)))
+                    .is_some_and(|r| r.rect.contains(egui::pos2(LANE_X, y)))
+            });
+            if in_lane_row && self.owns_focus() {
                 let mut held = true;
                 for _ in 0..4 {
                     self.frame(vec![]);
@@ -839,16 +851,28 @@ fn dragging_a_clip_edge_resizes_instead_of_starting_a_band() {
     let y = f.click_into_a_lane();
 
     // Walk right until the clicks stop selecting the clip: `edge` is the last
-    // x still inside its right edge (one two-bar clip sits on track 0).
-    let mut edge = 0.0;
-    for x in (120..=700).step_by(2) {
+    // x still inside its right edge (one two-bar clip sits on track 0). The
+    // probe first locates the clip body — x values at the very start of the
+    // lane can fall on empty lane space (left of the clip's origin or inside
+    // its left edge's grab zone), and a click there deselects instead — so
+    // the walk must not assume a fixed start x.
+    let mut first = None;
+    for x in (116..=700).step_by(2) {
+        f.click(egui::pos2(x as f32, y));
+        if !f.state.selection.is_empty() {
+            first = Some(x);
+            break;
+        }
+    }
+    let first = first.expect("no clip was selected along the probe line");
+    let mut edge = first as f32;
+    for x in (first..=700).step_by(2) {
         f.click(egui::pos2(x as f32, y));
         if f.state.selection.is_empty() {
             break;
         }
         edge = x as f32;
     }
-    assert!(edge >= 120.0, "no clip was selected along the probe line");
 
     // Press on the edge (inside `EDGE_GRAB`), release more than a bar past
     // it: the press point is inside the clip, the current pointer is not.

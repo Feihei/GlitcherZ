@@ -789,16 +789,11 @@ pub enum TimelineAction {
         clip: usize,
     },
     AddMidiTrack,
-    RemoveLastMidiTrack,
     /// Add a control (curve) track. One undo step.
     AddControlTrack,
-    /// Remove the selected control (curve) track. One undo step.
-    RemoveControlTrack,
     /// Add an audio track (U6): document track + generator node + mixer
     /// channel wiring, one undo step.
     AddAudioTrack,
-    /// Remove the last audio track (U6). One undo step.
-    RemoveLastAudioTrack,
     /// A track header's × button (F-063): remove that specific track — any
     /// index, not just the last of its lane. One undo step; higher tracks
     /// renumber.
@@ -3482,9 +3477,15 @@ fn track_header_cell(
         // name cell — the column must keep matching the ruler's left spacer,
         // so the name cell narrows by the button plus one gap (the rename
         // editor above keeps the full width; its frame has no × beside it).
-        let del_w = 18.0;
+        // The button ends a further `DEL_CLEARANCE` before the lane: egui
+        // grows a widget's interact rect by the interact radius, and the
+        // precise (smaller) hit box wins — without the clearance the ×'s hot
+        // zone bled into the lane's first pixels and a click meant to select
+        // the clip deleted the track instead.
+        const DEL_W: f32 = 18.0;
+        const DEL_CLEARANCE: f32 = 8.0;
         let gap = ui.spacing().item_spacing.x;
-        let name_w = (width - del_w - gap).max(30.0);
+        let name_w = (width - DEL_W - gap - DEL_CLEARANCE).max(30.0);
         let resp = ui
             .add_sized([name_w, height], btn)
             .on_hover_text("Right-click to rename this track".to_owned());
@@ -3496,12 +3497,13 @@ fn track_header_cell(
             state.rename_focus = true;
         }
         if ui
-            .add_sized([del_w, height], egui::Button::new("×"))
+            .add_sized([DEL_W, height], egui::Button::new("×"))
             .on_hover_text("Delete this track (clips on it are removed)")
             .clicked()
         {
             actions.push(TimelineAction::RemoveTrack { lane, track: index });
         }
+        ui.add_space(DEL_CLEARANCE);
     }
 }
 

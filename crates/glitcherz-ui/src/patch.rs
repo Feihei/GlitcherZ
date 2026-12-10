@@ -20,9 +20,8 @@ use egui::{Color32, FontId, Pos2, Rect, Sense, Stroke, Vec2};
 use glitcherz_model::{
     AutoParam, BuiltinEffectKind, CableDoc, CableKind, ChannelParam, CurveMapParams, EffectParams,
     GraphDoc, LFO_DIVISION_LABELS, LayoutDoc, MAX_AUDIO_TRACKS, MAX_AUTO_TRACKS,
-    MAX_KEYBOARD_OCTAVE, MAX_MIDI_TRACKS, MAX_MIXER_CHANNELS, MIN_MIXER_CHANNELS, MidiSource,
-    NodeDoc, NodeParam, PortRef, TrackKind, VoiceSpec, note_name, timeline_in_port,
-    timeline_in_port_kind,
+    MAX_KEYBOARD_OCTAVE, MAX_MIDI_TRACKS, MAX_MIXER_CHANNELS, MidiSource, NodeDoc, NodeParam,
+    PortRef, TrackKind, VoiceSpec, note_name, timeline_in_port, timeline_in_port_kind,
 };
 
 /// Inline parameter identity for built-in node kinds (G5, spec
@@ -809,42 +808,28 @@ pub enum PatchAction {
     /// Add a new node with `source` at graph-space position `at` (right-click
     /// menu). The new node is born dangling (no cables; D6 dangling semantics)
     /// — the user wires it up.
-    AddNode {
-        source: NodeSource,
-        at: Pos2,
-    },
+    AddNode { source: NodeSource, at: Pos2 },
     /// Copy the selected nodes and the cables wholly inside the selection to
     /// the app clipboard (F-040). Not a document edit.
     CopySelection,
     /// Paste the clipboard's nodes with the cluster's top-left corner at `at`
     /// (graph space). One undo step.
-    PasteNodes {
-        at: Pos2,
-    },
+    PasteNodes { at: Pos2 },
     /// Shift+D: duplicate the current selection at `at` (graph space) without
     /// touching the clipboard. One undo step.
-    DuplicateNodes {
-        at: Pos2,
-    },
+    DuplicateNodes { at: Pos2 },
     /// F-055: save the selected patch nodes and the cables wholly inside the
     /// selection as a `.glzpatch` file. A file operation, not an edit.
     SavePatchPreset,
     /// F-055 M2: apply one entry of the `presets/patch/` library at `at`
     /// (graph space). Same L0 / L1 rules as the file-dialog load.
-    ApplyPatchPreset {
-        path: PathBuf,
-        at: Pos2,
-    },
+    ApplyPatchPreset { path: PathBuf, at: Pos2 },
     /// F-055 M4: open the preset-library management modal.
-    ManagePatchPresets {
-        at: Pos2,
-    },
+    ManagePatchPresets { at: Pos2 },
     /// F-055: load a `.glzpatch` file. A single-node preset applies in place
     /// when exactly one same-kind node is selected; otherwise the fragment is
     /// instantiated at `at` (graph space, the right-click position).
-    LoadPatchPreset {
-        at: Pos2,
-    },
+    LoadPatchPreset { at: Pos2 },
     /// Open the plugin picker for `category` (spec `plugin-browser.md` D4/D5,
     /// v3 D16): `None` category = the global `Search Nodes…` entry, whose pick
     /// decides the node category from the entry's own classification. The
@@ -863,32 +848,22 @@ pub enum PatchAction {
     /// closure). The app parses, resolves a preset that exists in the new
     /// file and swaps the processor in place — same function the Inspector's
     /// `Load File…` calls.
-    LoadSoundFont {
-        node: u64,
-    },
+    LoadSoundFont { node: u64 },
     /// Open the wav file dialog for an **existing** sample node and swap its
     /// voice in place (v3, mirrors `LoadSoundFont`): the node keeps its id,
     /// cables, root note, play mode and gain, so a wrong file is one click to
     /// fix instead of delete + re-add.
-    LoadSample {
-        node: u64,
-    },
+    LoadSample { node: u64 },
     /// F-043: open the single-cycle WAV dialog for an existing wavetable node
     /// and install it as the 5th frame. Same function as the Inspector button.
-    LoadWavetable {
-        node: u64,
-    },
+    LoadWavetable { node: u64 },
     /// F-043: drop a wavetable node's custom path and restore the built-in
     /// bank. Same function as the Inspector's `Clear` button.
-    ClearWavetable {
-        node: u64,
-    },
+    ClearWavetable { node: u64 },
     /// Open a multi-select wav dialog for an existing drum-kit node (W1).
     /// New files are appended as slots with free MIDI keys; the node keeps
     /// its id and cables, and the engine processor is rebuilt in place.
-    LoadDrumSamples {
-        node: u64,
-    },
+    LoadDrumSamples { node: u64 },
     /// Re-scan every plugin module, ignoring the cached stats (U9 E2, spec
     /// `plugin-browser.md` §5.4). The catalog queues the work; the caller only
     /// restarts the scan.
@@ -902,22 +877,13 @@ pub enum PatchAction {
         in_port: u8,
     },
     /// MIDI cable drag: timeline track → instrument document node.
-    ConnectMidi {
-        track: usize,
-        to_doc: u64,
-    },
+    ConnectMidi { track: usize, to_doc: u64 },
     /// MIDI cable drag out of a virtual keyboard node (G6): keyboard node →
     /// instrument document node (the only node→node MIDI edge).
-    ConnectKeyboardMidi {
-        from_doc: u64,
-        to_doc: u64,
-    },
+    ConnectKeyboardMidi { from_doc: u64, to_doc: u64 },
     /// Node-to-node MIDI cable (spec `midi-nodes.md` D10): a MIDI effect's
     /// output → instrument / MIDI-effect document node.
-    ConnectEventMidi {
-        from_doc: u64,
-        to_doc: u64,
-    },
+    ConnectEventMidi { from_doc: u64, to_doc: u64 },
     /// Node-to-node control cable (spec `midi-nodes.md` D6): a control source
     /// (Portamento / MidiEnvelope) → a node parameter. `param` is picked in
     /// the same popup the timeline automation cable uses.
@@ -935,9 +901,7 @@ pub enum PatchAction {
     /// Automation cable drag onto the fixed Timeline In terminal (U3b): the
     /// single `Tempo` port needs no parameter popup (D7), so the cable is
     /// committed directly.
-    ConnectTempoIn {
-        index: usize,
-    },
+    ConnectTempoIn { index: usize },
     /// R6: connect a source into one track's **recording input** on the fixed
     /// `Timeline In` terminal. `from` is the drag's source port (a node, a
     /// timeline MIDI outlet or a timeline automation outlet); `kind` + `track`
@@ -1011,23 +975,13 @@ pub enum PatchAction {
     },
     /// Virtual keyboard (I1): shift the octave shown on the box by `delta`
     /// (±1). View state — the musical offset is [`Self::KeyboardTranspose`].
-    KeyboardOctave {
-        node: u64,
-        delta: i8,
-    },
+    KeyboardOctave { node: u64, delta: i8 },
     /// Virtual keyboard (I1): transpose this node's outgoing notes. Stored in
     /// the document (`NodeDoc::Keyboard::transpose`), so it survives a reload.
-    KeyboardTranspose {
-        node: u64,
-        delta: i8,
-    },
+    KeyboardTranspose { node: u64, delta: i8 },
     /// Virtual keyboard (I1): audition one key. A preview: no document edit,
     /// no undo entry.
-    KeyboardNote {
-        node: u64,
-        note: u8,
-        on: bool,
-    },
+    KeyboardNote { node: u64, note: u8, on: bool },
 }
 
 /// Double-click gate: whether the Inspector has anything to show for a node.
@@ -8246,71 +8200,23 @@ mod tests {
         assert_eq!(action_rows(PatchId::Master, &deps), 0);
         assert_eq!(action_rows(PatchId::TimelineIn, &deps), 0);
         assert!(node_action_buttons(PatchId::Master, 0, &deps).is_empty());
+        // F-063: the remove buttons are gone — the timeline headers / mixer
+        // strips own per-track / per-channel deletion now, the patch node only
+        // appends.
         let midi_row = node_action_buttons(PatchId::Timeline, 0, &deps);
-        assert_eq!((midi_row[0].label, midi_row[1].label), ("+ MIDI", "- MIDI"));
-        assert!(midi_row[0].enabled && midi_row[1].enabled);
+        assert_eq!(midi_row.len(), 1);
+        assert_eq!(midi_row[0].label, "+ MIDI");
+        assert!(midi_row[0].enabled);
         let curve_row = node_action_buttons(PatchId::Timeline, 1, &deps);
-        assert_eq!(
-            (curve_row[0].label, curve_row[1].label),
-            ("+ Curve", "- Curve")
-        );
+        assert_eq!(curve_row.len(), 1);
+        assert_eq!(curve_row[0].label, "+ Curve");
         let audio_row = node_action_buttons(PatchId::Timeline, 2, &deps);
-        assert_eq!(
-            (audio_row[0].label, audio_row[1].label),
-            ("+ Audio", "- Audio")
-        );
-        assert!(audio_row[0].enabled && audio_row[1].enabled);
-        // Default project: every slot carries a track cable → remove refuses.
+        assert_eq!(audio_row.len(), 1);
+        assert_eq!(audio_row[0].label, "+ Audio");
+        assert!(audio_row[0].enabled);
         let slot_row = node_action_buttons(mid, 0, &deps);
+        assert_eq!(slot_row.len(), 1);
         assert!(slot_row[0].enabled);
-        assert!(!slot_row[1].enabled, "last slot carries a track cable");
-
-        // A free last slot can be dropped; a cable landing on it blocks it
-        // again (the button mirrors `mixer_remove_channel`).
-        let mut free = Project::default();
-        let fm = free.graph.first_mixer().map(NodeDoc::node_id).unwrap();
-        let NodeDoc::Mixer { inputs, .. } = free.graph.node_by_id(fm).unwrap().clone() else {
-            unreachable!()
-        };
-        if let Some(NodeDoc::Mixer {
-            inputs, channels, ..
-        }) = free.graph.node_by_id_mut(fm)
-        {
-            *inputs += 1;
-            channels.push(Default::default());
-        }
-        let fdeps = PatchDeps {
-            input: Default::default(),
-            doc: &free.graph,
-            track_count,
-            track_name: &|_, _| String::new(),
-            auto_count,
-            audio_count,
-            auto_options: &auto_options,
-            plugin_inline: &plugin_inline,
-            sf2_presets: &sf2_presets,
-        };
-        assert!(node_action_buttons(PatchId::Node(fm), 0, &fdeps)[1].enabled);
-        let from = free
-            .graph
-            .instrument_of_track(0)
-            .map(NodeDoc::node_id)
-            .unwrap();
-        free.graph
-            .cables
-            .push(CableDoc::audio_to_channel(from, fm, inputs));
-        let fdeps = PatchDeps {
-            input: Default::default(),
-            doc: &free.graph,
-            track_count,
-            track_name: &|_, _| String::new(),
-            auto_count,
-            audio_count,
-            auto_options: &auto_options,
-            plugin_inline: &plugin_inline,
-            sf2_presets: &sf2_presets,
-        };
-        assert!(!node_action_buttons(PatchId::Node(fm), 0, &fdeps)[1].enabled);
 
         // Double-click gate: keyboard / feedback have no panel to show.
         let keyboard = doc
