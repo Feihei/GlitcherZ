@@ -65,7 +65,6 @@ impl GlitcherZApp {
         let mut gain_edits: Vec<Option<f32>> = vec![None; n];
         let mut pan_edits: Vec<Option<f32>> = vec![None; n];
         let mut add_ch_clicked = false;
-        let mut remove_ch_clicked = false;
         // F-063: a strip's × button removes that specific channel.
         let mut remove_ch_index: Option<usize> = None;
         let mut out_mute_edit: Option<bool> = None;
@@ -337,6 +336,8 @@ impl GlitcherZApp {
         row.separator();
         row.vertical(|ui| {
             ui.weak("Channels");
+            // F-063: per-channel removal lives on each strip's ×; the pinned
+            // column only grows the mixer.
             if ui
                 .add_enabled(
                     (inputs as usize) < MAX_MIXER_CHANNELS,
@@ -345,15 +346,6 @@ impl GlitcherZApp {
                 .clicked()
             {
                 add_ch_clicked = true;
-            }
-            if ui
-                .add_enabled(
-                    (inputs as usize) > MIN_MIXER_CHANNELS,
-                    egui::Button::new("- Ch"),
-                )
-                .clicked()
-            {
-                remove_ch_clicked = true;
             }
 
             // Output stage.
@@ -471,9 +463,6 @@ impl GlitcherZApp {
         }
         if add_ch_clicked {
             self.mixer_add_channel(mixer_doc);
-        }
-        if remove_ch_clicked {
-            self.mixer_remove_last_channel(mixer_doc);
         }
         if let Some(index) = remove_ch_index {
             self.mixer_remove_channel(mixer_doc, index);
@@ -623,15 +612,6 @@ impl GlitcherZApp {
         }
     }
 
-    /// The `- Ch` / patch-view entry: drop the last channel (D21 shape).
-    pub(crate) fn mixer_remove_last_channel(&mut self, mixer_doc: u64) {
-        let last = match self.project().graph.node_by_id(mixer_doc) {
-            Some(NodeDoc::Mixer { inputs, .. }) => *inputs as usize - 1,
-            _ => return,
-        };
-        self.mixer_remove_channel(mixer_doc, last);
-    }
-
     /// 新增一条 MIDI 轨：只增加一条空轨道位（文档 `MidiTrack` + 引擎轨占用），
     /// 不建 Instrument / delay 节点、不接线、不扩 mixer——音源与路由交给用户
     /// 在 patch 里自行搭建。一步 undo。
@@ -650,8 +630,8 @@ impl GlitcherZApp {
         self.commit_edit("Add MIDI Track", before);
     }
 
-    /// 删除任意一条 MIDI 轨（F-063，原 remove-last 泛化到任意索引）：文档删
-    /// 节点与触及连线（含 `MidiTrack(index)` 自连）、轨道表项移除、后方轨的
+    /// 删除任意一条 MIDI 轨（F-063）：文档删节点与触及连线（含
+    /// `MidiTrack(index)` 自连）、轨道表项移除、后方轨的
     /// 节点 `track` 字段与 `MidiTrack` 出线重编号，应用层选中/编辑目标/时间轴
     /// 选择跟随，引擎按文档整体重建（与 reorder / undo 同一条路径）。mixer
     /// 节点（track 0）不属于任何轨，必须排除（P5f D15）。一步 undo。
@@ -755,14 +735,6 @@ impl GlitcherZApp {
         self.commit_edit("Remove MIDI Track", before);
     }
 
-    /// 旧的 remove-last 入口（工具栏 / patch 的 `- MIDI`）：委托到任意索引版。
-    pub(crate) fn remove_last_midi_track(&mut self) {
-        let Some(last) = self.project().midi_tracks.len().checked_sub(1) else {
-            return;
-        };
-        self.remove_midi_track(last);
-    }
-
     /// 新增一条音频轨（U6 D3）：文档 `AudioTrack` + `NodeDoc::AudioTrack`
     /// 节点 + mixer 空闲通道连线（自动扩容），引擎侧经 `install_node` 出生
     /// 生成器节点。一步 undo（内部 mixer 扩容被 `suspend_history` 吸收）。
@@ -852,8 +824,7 @@ impl GlitcherZApp {
         self.commit_edit("Add Audio Track", before);
     }
 
-    /// 删除任意一条音频轨（U6 / F-063，原 remove-last 泛化到任意索引）：
-    /// 文档删生成器节点与触及连线、录音输入（`Timeline In`）、轨道表项，
+    /// 删除任意一条音频轨（U6 / F-063）：文档删生成器节点与触及连线、录音输入（`Timeline In`）、轨道表项，
     /// 后方轨的节点 `track` 字段与输入索引重编号；clip 表存在轨道表里，
     /// 随表一起移动。引擎按文档整体重建（与 reorder / undo 同一条路径），
     /// 重建的 5b 步会按新索引重推各轨 clip 表。一步 undo。
@@ -930,21 +901,13 @@ impl GlitcherZApp {
         self.commit_edit("Remove Audio Track", before);
     }
 
-    /// 旧的 remove-last 入口（工具栏 / patch 的 `- Audio`）：委托到任意索引版。
-    pub(crate) fn remove_last_audio_track(&mut self) {
-        let Some(last) = self.project().audio_tracks.len().checked_sub(1) else {
-            return;
-        };
-        self.remove_audio_track(last);
-    }
-
     /// Reorders the MIDI tracks (the track at `from` is re-inserted so it
     /// ends up just before original index `to`): the track table, the
     /// per-track node `track` fields and the `MidiTrack` cable indices all
     /// move together as one undo step, then the engine is rebuilt from the
     /// document — the same path undo/redo already takes. Mixer / Keyboard /
     /// Feedback `track` fields are patch-layout grouping only and stay put
-    /// (the same exclusion `remove_last_midi_track` applies).
+    /// (the same exclusion `remove_midi_track` applies).
     pub(crate) fn reorder_midi_track(&mut self, from: usize, to: usize) {
         let len = self.project().midi_tracks.len();
         if from >= len || to > len || to == from || to == from + 1 {

@@ -1137,19 +1137,7 @@ impl GlitcherZApp {
         self.send_control_clips(self.selected_auto);
     }
 
-    /// Remove the selected control track (one undo step).
-    pub(crate) fn remove_control_track(&mut self) {
-        let auto_count = self.project().control_tracks.len();
-        if auto_count == 0 {
-            return;
-        }
-        let index = self.selected_auto.min(auto_count - 1);
-        self.remove_control_track_at(index);
-    }
-
-    /// Remove one control (curve) track by index (F-063, previously only the
-    /// selected one — and without renumbering the engine state behind it).
-    /// Cables from/to the removed track are dropped, higher `AutoTrack` /
+    /// Remove one control (curve) track by index (F-063): cables from/to the
     /// `TrackIn{Curve}` indices renumber, and the engine is rebuilt from the
     /// document (the reorder path; undo takes the same route). One undo step.
     pub(crate) fn remove_control_track_at(&mut self, index: usize) {

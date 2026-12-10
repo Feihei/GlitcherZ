@@ -3,7 +3,13 @@
 //! Split out of `lib.rs`; the struct fields and helper free
 //! functions stay there and reach here through the glob import.
 
+use std::sync::atomic::{AtomicU64, Ordering};
+
 use super::*;
+
+/// Batch id for the F fit (`timeline_fit_clips_batch`): each press of F is
+/// its own undo step, so the per-clip merge keys must differ between batches.
+static FIT_BATCH: AtomicU64 = AtomicU64::new(0);
 
 impl GlitcherZApp {
     /// Rename one track (any lane). Shared by the arrangement header and the
@@ -576,6 +582,7 @@ impl GlitcherZApp {
             timeline::TimelineAction::TileClipsBatch { tiles } => {
                 self.timeline_tile_clips_batch(tiles)
             }
+            timeline::TimelineAction::FitClips { clips } => self.timeline_fit_clips_batch(clips),
             timeline::TimelineAction::DuplicateClipsBatch { dups } => {
                 self.timeline_duplicate_clips_batch(dups)
             }
@@ -1910,6 +1917,46 @@ impl GlitcherZApp {
             for (lane, track) in touched {
                 self.sync_clip_row(lane, track);
             }
+        }
+    }
+
+    /// F-061 D4 via the keyboard (F): fit every selected **MIDI** clip's
+    /// window back to its content and re-arm the follow. Each clip goes
+    /// through `clip.fit_window` (the command the MCP surface exposes, so the
+    /// logic lives in one place); the batch shares one merge key, so Ctrl+Z
+    /// restores every window in one step. Curve and audio clips have no fit
+    /// command and are skipped — the status bar says so when nothing fitted.
+    pub(crate) fn timeline_fit_clips_batch(&mut self, clips: Vec<timeline::ClipSel>) {
+        let targets: Vec<(usize, usize)> = clips
+            .iter()
+            .filter(|c| c.lane == timeline::TimelineLane::Midi)
+            .map(|c| (c.track, c.clip))
+            .collect();
+        if targets.is_empty() {
+            self.set_message("Fit applies to MIDI clips — nothing fitted".to_string());
+            return;
+        }
+        let key = format!("timeline-fit:{}", FIT_BATCH.fetch_add(1, Ordering::Relaxed));
+        let mut fitted = 0usize;
+        let mut touched: Vec<(timeline::TimelineLane, usize)> = Vec::new();
+        for (track, clip) in targets {
+            let outcome = self.execute_merged(
+                "clip.fit_window",
+                &serde_json::json!({ "track": track, "clip": clip }),
+                &key,
+            );
+            if outcome.is_ok() {
+                fitted += 1;
+                if !touched.contains(&(timeline::TimelineLane::Midi, track)) {
+                    touched.push((timeline::TimelineLane::Midi, track));
+                }
+            }
+        }
+        for (lane, track) in touched {
+            self.sync_clip_row(lane, track);
+        }
+        if fitted > 0 {
+            self.set_message(format!("Fitted {fitted} clip(s) — the follow re-arms"));
         }
     }
 

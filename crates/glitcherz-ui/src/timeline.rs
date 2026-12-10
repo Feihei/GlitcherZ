@@ -632,6 +632,13 @@ pub enum TimelineAction {
         at_ticks: u32,
     },
 
+    /// F-061 D4 via the keyboard (F): fit every selected **MIDI** clip's
+    /// window back to its content and re-arm the follow — one undo step for
+    /// the batch. Curve / audio clips are skipped by the caller.
+    FitClips {
+        clips: Vec<ClipSel>,
+    },
+
     /// Move every clip in the list (G modal finalize; may cross tracks of
     /// the same kind). One undo step.
     MoveClipsBatch {
@@ -782,11 +789,16 @@ pub enum TimelineAction {
         clip: usize,
     },
     AddMidiTrack,
+    RemoveLastMidiTrack,
     /// Add a control (curve) track. One undo step.
     AddControlTrack,
+    /// Remove the selected control (curve) track. One undo step.
+    RemoveControlTrack,
     /// Add an audio track (U6): document track + generator node + mixer
     /// channel wiring, one undo step.
     AddAudioTrack,
+    /// Remove the last audio track (U6). One undo step.
+    RemoveLastAudioTrack,
     /// A track header's × button (F-063): remove that specific track — any
     /// index, not just the last of its lane. One undo step; higher tracks
     /// renumber.
@@ -4684,6 +4696,17 @@ fn lane_row<T: Placement>(
         let g = ui
             .ctx()
             .input_mut(|i| i.consume_key(Modifiers::NONE, Key::G));
+        // F-061 D4/D11: F fits the selected MIDI clips back to their content
+        // and re-arms the follow — the remedy the clipped-write status hint
+        // points at.
+        let f = ui
+            .ctx()
+            .input_mut(|i| i.consume_key(Modifiers::NONE, Key::F));
+        if f {
+            actions.push(TimelineAction::FitClips {
+                clips: state.selection.clone(),
+            });
+        }
         // Shift+D must be consumed before plain D would ever match
         // (consume_key ignores the shift qualifier when matching).
         // F-041 revision: Shift+D duplicates with fresh, detached data;

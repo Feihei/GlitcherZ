@@ -2110,6 +2110,7 @@ plan.md 此后只保留未完成项与活跃系列；下列系列的实施记录
 - **曲线跟随同规则**：`curve_upsert` 用 `next_curve_clip_start` 算 cap 传给 `curve_growth`（同样只夹增长）。
 - **测试改写**：`fit_window` 断言 follow 复位、`note_add` 断言 refs 不变而 length 增长、`clamped_move` 只夹 tick 0 与音高、模态缩放不再受窗口限制、`notes_paste` 追加并回索引、`a_trimmed_window_does_not_follow_a_write`；`roll_state_machine` 两条旧"撞墙"测试改判「越界写入落在指针处」。
 - **门禁**：`cargo fmt` / `cargo clippy --workspace --all-targets -D warnings` 干净；`cargo test --workspace` 全绿（model 226 / command 366 / ui 42 等）。
+- **键盘 F 接线（2026-12-10 补）**：`clip.fit_window` 此前只有命令层（MCP / CLI 可达），时间轴从未绑定 F——用户实测「按 F 没反应」。补 `TimelineAction::FitClips { clips }`（时间轴键盘分发，与 T/G/S/K 同款焦点闸）→ `timeline_fit_clips_batch`：逐 clip 走 `execute_merged("clip.fit_window", …)`，整批共享一个 merge key（模块级 `FIT_BATCH` 计数器，每按一次 F 换一批），一次 Ctrl+Z 恢复全部窗口；Curve / Audio 无 fit 命令，跳过并在状态栏说明。`docs/shortcuts.md` 时间轴键盘表补 F 行；新测试 `timeline_fit.rs` 断言选区上报与焦点闸。
 
 #### 任意轨道 / 通道删除（F-063，2026-12-10 交付）
 

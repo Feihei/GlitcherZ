@@ -971,19 +971,16 @@ pub enum PatchAction {
     /// Double-clicked the fixed Timeline node: open the arrangement view
     /// (the patch analogue of double-clicking a clip into the Edit tab).
     OpenTimeline,
-    /// Timeline node body: append a MIDI track / drop the last one.
+    /// Timeline node body: append a MIDI track (deletion lives on the
+    /// timeline's track headers, F-063).
     AddMidiTrack,
-    RemoveLastMidiTrack,
-    /// Timeline node body: append a control track / drop the selected one.
+    /// Timeline node body: append a control track.
     AddControlTrack,
-    RemoveControlTrack,
-    /// Timeline node body: append an audio track / drop the last one (U6).
+    /// Timeline node body: append an audio track.
     AddAudioTrack,
-    RemoveLastAudioTrack,
-    /// Mixer node body: append a channel / drop the last one (D21). The
-    /// document node id comes from the box the button was drawn on.
+    /// Mixer node body: append a channel (D21). The document node id comes
+    /// from the box the button was drawn on.
     AddMixerSlot(u64),
-    RemoveMixerSlot(u64),
     /// Inline parameter slider changed on a node body (G5 spec §7): the
     /// value is delivered through the non-rebuilding `set_node_param`
     /// path by the glue.
@@ -1079,48 +1076,24 @@ struct NodeAction {
 /// mixer owns its slot count. Any other entity returns no buttons.
 fn node_action_buttons(id: PatchId, row: usize, deps: &PatchDeps) -> Vec<NodeAction> {
     match id {
-        PatchId::Timeline if row == 0 => vec![
-            NodeAction {
-                label: "+ MIDI",
-                enabled: deps.track_count < MAX_MIDI_TRACKS,
-                hover: "Add a MIDI track",
-                action: PatchAction::AddMidiTrack,
-            },
-            NodeAction {
-                label: "- MIDI",
-                enabled: deps.track_count > 0,
-                hover: "Remove the last MIDI track",
-                action: PatchAction::RemoveLastMidiTrack,
-            },
-        ],
-        PatchId::Timeline if row == 1 => vec![
-            NodeAction {
-                label: "+ Curve",
-                enabled: deps.auto_count < MAX_AUTO_TRACKS,
-                hover: "Add a control (curve) track",
-                action: PatchAction::AddControlTrack,
-            },
-            NodeAction {
-                label: "- Curve",
-                enabled: deps.auto_count > 0,
-                hover: "Remove the selected curve track",
-                action: PatchAction::RemoveControlTrack,
-            },
-        ],
-        PatchId::Timeline if row == 2 => vec![
-            NodeAction {
-                label: "+ Audio",
-                enabled: deps.audio_count < MAX_AUDIO_TRACKS,
-                hover: "Add an audio track",
-                action: PatchAction::AddAudioTrack,
-            },
-            NodeAction {
-                label: "- Audio",
-                enabled: deps.audio_count > 0,
-                hover: "Remove the last audio track",
-                action: PatchAction::RemoveLastAudioTrack,
-            },
-        ],
+        PatchId::Timeline if row == 0 => vec![NodeAction {
+            label: "+ MIDI",
+            enabled: deps.track_count < MAX_MIDI_TRACKS,
+            hover: "Add a MIDI track",
+            action: PatchAction::AddMidiTrack,
+        }],
+        PatchId::Timeline if row == 1 => vec![NodeAction {
+            label: "+ Curve",
+            enabled: deps.auto_count < MAX_AUTO_TRACKS,
+            hover: "Add a control (curve) track",
+            action: PatchAction::AddControlTrack,
+        }],
+        PatchId::Timeline if row == 2 => vec![NodeAction {
+            label: "+ Audio",
+            enabled: deps.audio_count < MAX_AUDIO_TRACKS,
+            hover: "Add an audio track",
+            action: PatchAction::AddAudioTrack,
+        }],
         PatchId::Timeline => Vec::new(),
         PatchId::Node(doc_id) => {
             if let Some(NodeDoc::Keyboard {
@@ -1267,31 +1240,12 @@ fn node_action_buttons(id: PatchId, row: usize, deps: &PatchDeps) -> Vec<NodeAct
                 Some(NodeDoc::Mixer { inputs, .. }) => *inputs as usize,
                 _ => return Vec::new(),
             };
-            // The last slot cannot be dropped while a cable still lands on it
-            // (mirrors `mixer_remove_channel`, so the button says so up front
-            // instead of failing silently).
-            let last = inputs.saturating_sub(1) as u8;
-            let occupied = deps.doc.cables.iter().any(|c| {
-                c.kind == CableKind::Audio && c.to == PortRef::Node(doc_id) && c.in_port == last
-            });
-            vec![
-                NodeAction {
-                    label: "+ Slot",
-                    enabled: inputs < MAX_MIXER_CHANNELS,
-                    hover: "Add a mixer channel (slot)",
-                    action: PatchAction::AddMixerSlot(doc_id),
-                },
-                NodeAction {
-                    label: "- Slot",
-                    enabled: inputs > MIN_MIXER_CHANNELS && !occupied,
-                    hover: if occupied {
-                        "Remove the last slot (disconnect its cable first)"
-                    } else {
-                        "Remove the last mixer channel (slot)"
-                    },
-                    action: PatchAction::RemoveMixerSlot(doc_id),
-                },
-            ]
+            vec![NodeAction {
+                label: "+ Slot",
+                enabled: inputs < MAX_MIXER_CHANNELS,
+                hover: "Add a mixer channel (slot)",
+                action: PatchAction::AddMixerSlot(doc_id),
+            }]
         }
         _ => Vec::new(),
     }
