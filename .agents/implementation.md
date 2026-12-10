@@ -84,7 +84,7 @@
 | F-059 | FLAC 导出（无损压缩容器 + 流式编码） | IO / UI | `flac-export.md` | M1–M3 ✅ |
 | F-060 | 容量预算（曲线锚点 / 小节 / pending offs / 节点与接线） | ENGINE / MODEL / EDIT / PATCH | `capacity-budget.md` | T1 / T2 ✅ |
 | F-061 | clip 窗口跟随的软上限（内容自由写入 + 邻居上限 + `midi.notes_paste`） | EDIT / PROJ / UI | `clip-window-cap.md` | M1–M3 ✅ |
-| F-062 | 插件编辑器接入 `egui::EmbeddedView`（几何/可见性交给 egui，Win32 region 裁剪） | PLUG / UI | `embedded-view.md` | M1–M2 ✅ |
+| F-062 | 插件编辑器接入 `egui::EmbeddedView`（几何/可见性交给 egui，Win32 region 裁剪，macOS `NSView` 容器） | PLUG / UI | `embedded-view.md` | M1–M3 ✅（macOS 仅编译验证） |
 
 > 无独立 spec 的历史条目（transport / 文件管理 U2 / U10 / U14 / I 系列 / B2 / W3a–c 等）保留字母别名，不做回溯编号；新特性一律先写 spec 再领号。
 
@@ -1611,6 +1611,22 @@ egui 0.37 把 NotoEmoji 与 emoji-icon-font 挪进了 `monochrome_emoji_fonts` f
 **门禁**：`cargo fmt --all`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace` 全绿（45 个测试二进制 / **1 556 passed / 0 failed**，比 V1 的 1 551 多出 5 条新用例）。
 
 **实测**：本机没有装插件（`Common Files\CLAP` 不存在，`test-plugin` 的 GUI 是假的、不开真窗口），所以只做到「启动 / 切 Timeline·Patch·Inspector / 退出无异常」。真实插件下的清单由用户在 2026-12-10 亲自跑完：**无异常**——打开 / 操作 / 拖参数 / 切轨 / 切 tab / 关面板 / 退出全程无崩溃，容器位置与遮挡裁剪都符合预期。
+
+#### F-062/M3 · macOS `NSView` 后端（2026-12-10）
+
+容器在 macOS 上换成一个裸 `NSView`：`MainThreadMarker::new()`（拿不到就 `NotMainThread`，AppKit 视图是主线程独占）→ `NSView::initWithFrame` → `parent.addSubview` → 交给插件的仍是 `raw_handle()` 那一个指针（CLAP `set_parent` / VST3 `attached` 在 macOS 上要的就是 `NSView*`，宿主层零改动）。`main_window_handle` 补了 `RawWindowHandle::AppKit(ns_view)` 分支——顺带发现它的 `as_ptr()` 已经就是 `*mut c_void`，多余的 cast 会被 clippy 的 `unnecessary_cast` 挡下。
+
+几何映射三件事：
+
+1. **单位不动**：egui 的 points 就是 AppKit 的 points，`pixels_per_point` 在 macOS 上只关栅格化，**不参与** `setFrame:`（Retina 上错乘 2 会让容器正好大一倍）。
+2. **翻转按视图问**：egui 是左上原点，AppKit 默认左下。`self.parent.isFlipped()` 为真（winit 的 content view 正是 `isFlipped == YES`，见 `winit-0.30 src/platform_impl/macos/view.rs`）就直接用 `rect.top()`，否则 `bounds.height - rect.bottom()`。
+3. **不做 mask**：`NSView` 没有逐视图裁剪形状，而 AppKit 的菜单/弹层是更高层的窗口，本来就压在嵌入视图上面——`view_input_and_paint_areas` 在 macOS 上无用武之地，`visible` 的收边仍然生效。
+
+生命周期：容器持 `Retained<NSView>` + `Retained<parent>`（+1），`drop` 里先 `removeFromSuperview` 再释放。AppKit 对子视图是弱引用，插件若比宿主活得久也不会拿到悬空父视图。
+
+`Cargo.toml` 新增 `[target.'cfg(target_os = "macos")'.dependencies]`：`objc2` 0.6（树里已有 0.6.5）、`objc2-app-kit` 0.3（feature `NSView`）、`objc2-foundation` 0.3（feature `NSGeometry`，`NSRect`/`NSPoint`/`NSSize` 是 `CGRect`/`CGPoint`/`CGSize` 的别名，直接用 NS 名字，`CG*` 不从根导出）。
+
+**验证只有编译门禁**（没有 Mac 真机）：`rustup target add aarch64-apple-darwin` 之后 `cargo check --workspace --all-targets --target aarch64-apple-darwin` 与 `cargo clippy -p glitcherz-ui --all-targets --target aarch64-apple-darwin -- -D warnings` 全绿；Windows 侧三条门禁不受影响（45 个二进制 / 1 556 passed / 0 failed）。真机要验的是坐标翻转（错了编辑器会跑到面板另一头）与 Retina 尺寸（错了会大一倍），已写进 spec §7。
 
 ## 系列实施补记与交互打磨
 

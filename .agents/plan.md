@@ -423,14 +423,15 @@ Spec：`spec/capacity-budget.md`（D1–D11 + 实测表）。
 
 - **V1（框架升级）**：**已交付 2026-12-10** —— 版本号 + `rust-version` + 开窗口核对，`fmt` / `check` / `test` / `clippy` 四条门禁全绿（`clippy` 先撞上既有 lint 债，已由独立 chore 清掉，见下方「状态」）。
 - **V2（EmbeddedView 接入，已立项 F-062 `spec/embedded-view.md`）**：先做 Windows 等价替换（用 `visible` 驱动 `SetWindowPos`、被裁就收边、缺席就隐藏），再用 `view_input_and_paint_areas` + `SetWindowRgn` 让弹窗压住的部分被挖掉；「编辑器不进 `ScrollArea`」只是解除了禁令，是否搬进去另议。`plugin_window.rs` 的 `unsafe` 面缩小但不为零（`SetWindowPos` / `SetWindowRgn` / `DestroyWindow` 仍在）。
-- **V3（远期）**：macOS `NSView` 后端，按 §12 的契约实现。
+- **V3（macOS 后端）**：**已落地 2026-12-10**，仅编译验证；`NSView` 容器 + 坐标翻转，细节见下方「状态」。
 
-**待确认（V2 实施前实测一次）**：`embedded_views` 的矩形是否与 `screen_rect` 同为 client 相对坐标（0.37 那次就是因为多减了 `ClientToScreen` 原点而整体上移一个标题栏）。
+**已确认**：`embedded_views` 的矩形是 client 相对坐标（0.37 那次因为多减 `ClientToScreen` 原点而整体上移一个标题栏，这次没有再犯），直接 `rect * ppp` 即可。
 
 **状态（V1 已交付 2026-12-10）**：`eframe` / `egui` 等 8 个 crate 升到 0.38.0（连带 28 个包），workspace `rust-version` 1.85 → 1.95。**零 `.rs` 改动**：`cargo check --workspace --all-targets` 一次过、`fmt --check` 干净、`clippy -D warnings` 与 `test --workspace`（44 个二进制 / 1 551 passed / 0 failed）全绿；开窗口看过 Timeline / Patch / Inspector，参数表没有重叠错位，斑马纹与内边距在深色主题下看不出差别。实施要点与破坏性变更逐条核对见 `implementation.md`「egui 0.37 → 0.38」。
 
 - **lint 债已清（2026-12-10，独立 chore 提交）**：工具链 1.100 把 `collapsible_if` 扩到 let-chain，暴露 63 处**与升级无关的既有**告警（`collapsible_if` 58 + `chunks_exact_to_as_chunks` 3 + `manual_is_multiple_of` 2；ui 38 / engine 18 / model 2 / fixture 5）。用 `cargo clippy --fix --workspace --all-targets` 机械折叠成 `if let A && let B`（语义等价、无分配），清完复跑 44 个测试二进制 / 1 551 passed / 0 failed，与清之前逐项一致。三条门禁现在全绿。
-- **V2 已交付 M1 + M2（F-062，2026-12-10）**：设计见 `spec/embedded-view.md`（D1–D10），实现要点见 `implementation.md`「F-062」。面板改成 `ui.add(EmbeddedView::new(id).above().size(..))`，几何在 `eframe::App::output_hook` 里应用（`embedded_views` 只在 `end_pass` 生成，`ui()` 中途读恒为空），缺席即隐藏，遮挡用 `view_input_and_paint_areas` + `SetWindowRgn` 挖掉；`PluginEditor.rect` 字段删除。**2026-12-10 用户用真实插件实测无异常**；macOS 后端是 V3。
+- **V2 已交付 M1 + M2（F-062，2026-12-10）**：设计见 `spec/embedded-view.md`（D1–D10），实现要点见 `implementation.md`「F-062」。面板改成 `ui.add(EmbeddedView::new(id).above().size(..))`，几何在 `eframe::App::output_hook` 里应用（`embedded_views` 只在 `end_pass` 生成，`ui()` 中途读恒为空），缺席即隐藏，遮挡用 `view_input_and_paint_areas` + `SetWindowRgn` 挖掉；`PluginEditor.rect` 字段删除。**2026-12-10 用户用真实插件实测无异常**。
+- **V3 已落地（F-062/M3，2026-12-10）**：macOS 后端 = 裸 `NSView` 子视图（`addSubview` 到 content view），`apply_embedded_view` 做 `setFrame:` + `setHidden:`，按 `parent.isFlipped()` 换算 egui 的左上原点；`main_window_handle` 补 `RawWindowHandle::AppKit` 分支。**只有编译门禁**（`cargo check` / `clippy -D warnings --target aarch64-apple-darwin` 全绿），没有 Mac 真机可测，翻转坐标与 Retina 缩放是最可能的出错点（见 spec §8）。X11 仍未做。
 - 原 `spec/plugin-gui.md` §12 草案已整体搬入该 spec，那里只留指针。
 
 ## 历史系列索引
