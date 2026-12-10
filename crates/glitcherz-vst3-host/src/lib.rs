@@ -134,6 +134,20 @@ fn tresult_ok(result: Steinberg::tresult) -> bool {
     result == Steinberg::kResultOk || result == Steinberg::kResultTrue
 }
 
+/// The VST3 platform type of the host's embedded-editor container on this
+/// OS: `HWND` on Windows, `NSView` on macOS, `X11EmbedWindowID` on the other
+/// Unix targets. The plugin checks it (`isPlatformTypeSupported`) and reads
+/// the parent handle accordingly, so the host must not hardcode `HWND`.
+fn editor_platform_type() -> Steinberg::FIDString {
+    #[cfg(target_os = "macos")]
+    let platform_type = Steinberg::kPlatformTypeNSView;
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let platform_type = Steinberg::kPlatformTypeX11EmbedWindowID;
+    #[cfg(not(any(target_os = "macos", unix)))]
+    let platform_type = Steinberg::kPlatformTypeHWND;
+    platform_type
+}
+
 // ---------------------------------------------------------------------------
 // CID representation
 // ---------------------------------------------------------------------------
@@ -582,12 +596,13 @@ impl Vst3InstanceGuard {
     // Editor (spec `plugin-gui.md` §9 — the CLAP G1/G3 mirror)
     // -----------------------------------------------------------------------
 
-    /// Opens the plugin's editor view attached to `parent_hwnd` (main
-    /// thread only; the parent is the host's container window, see
-    /// `glitcherz_ui::plugin_window`).
+    /// Opens the plugin's editor view attached to `parent` (main thread
+    /// only; the parent is the host's container window, see
+    /// `glitcherz_ui::plugin_window` — an HWND, an `NSView*` or an X11
+    /// window id, matching [`editor_platform_type`]).
     ///
     /// Sequence (VST3 spec): `createView("editor")` → `setFrame(plug
-    /// frame)` → optional content scale → `isPlatformTypeSupported(HWND)`
+    /// frame)` → optional content scale → `isPlatformTypeSupported(...)`
     /// → `attached` → `getSize`. Every failure after a successful create
     /// undoes the attach, so no half-open view is left behind. Reopening
     /// without an intervening close closes first (idempotent).
@@ -597,15 +612,11 @@ impl Vst3InstanceGuard {
     /// executes.
     ///
     /// # Safety contract (not enforced by the type system)
-    /// `parent_hwnd` must be a live platform window handle owned by the
-    /// caller for the whole attached lifetime — the plugin stores it and
-    /// creates its child window under it.
+    /// `parent` must be a live platform window handle owned by the caller
+    /// for the whole attached lifetime — the plugin stores it and creates
+    /// its child window under it.
     #[allow(clippy::not_unsafe_ptr_arg_deref)] // handle is forwarded to the plugin, never dereferenced here
-    pub fn open_editor(
-        &mut self,
-        parent_hwnd: *mut c_void,
-        scale: f64,
-    ) -> Result<ViewSize, HostError> {
+    pub fn open_editor(&mut self, parent: *mut c_void, scale: f64) -> Result<ViewSize, HostError> {
         if self.view.is_some() {
             self.close_editor();
         }
@@ -635,8 +646,8 @@ impl Vst3InstanceGuard {
             }
         }
         // SAFETY: platform check is a read-only call on a live view.
-        let platform_supported =
-            unsafe { view.isPlatformTypeSupported(Steinberg::kPlatformTypeHWND) };
+        let platform_type = editor_platform_type();
+        let platform_supported = unsafe { view.isPlatformTypeSupported(platform_type) };
         if !tresult_ok(platform_supported) {
             // SAFETY: detach the frame before releasing the view.
             unsafe {
@@ -647,7 +658,7 @@ impl Vst3InstanceGuard {
         // SAFETY: the parent handle is the caller's container window
         // (borrowed for the call; the plugin attaches its child window
         // synchronously).
-        let attached = unsafe { view.attached(parent_hwnd, Steinberg::kPlatformTypeHWND) };
+        let attached = unsafe { view.attached(parent, platform_type) };
         if !tresult_ok(attached) {
             // SAFETY: as above.
             unsafe {

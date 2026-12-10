@@ -572,9 +572,10 @@ impl ClapInstanceGuard {
         values
     }
 
-    /// Opens the plugin's embedded GUI (main thread only). `parent_hwnd`
-    /// is the platform parent window handle (Windows: HWND; borrowed for
-    /// the call — the plugin attaches its child window synchronously).
+    /// Opens the plugin's embedded GUI (main thread only). `parent` is the
+    /// platform parent window handle the host's container provides (Windows:
+    /// HWND; macOS: `NSView*`; Linux: X11 window id — borrowed for the call,
+    /// the plugin attaches its child window synchronously).
     ///
     /// Follows the CLAP embedded-GUI sequence: create → set_scale →
     /// get_size → set_parent → show. On failure after a successful create
@@ -585,11 +586,7 @@ impl ClapInstanceGuard {
     /// plugin calls under the CLAP threading contract, safe to run while
     /// `process` executes (unlike state save/load, see
     /// `.agents/spec/plugin-gui.md` D7).
-    pub fn open_editor(
-        &mut self,
-        parent_hwnd: *mut c_void,
-        scale: f64,
-    ) -> Result<GuiSize, HostError> {
+    pub fn open_editor(&mut self, parent: *mut c_void, scale: f64) -> Result<GuiSize, HostError> {
         if self.gui_open {
             self.close_editor();
         }
@@ -597,8 +594,13 @@ impl ClapInstanceGuard {
             return Err(HostError::NoGui);
         };
         let handle = self.instance.plugin_handle();
+        // Embed into whatever this platform's container is; a platform
+        // without an embeddable API is reported as unsupported.
+        let Some(api_type) = GuiApiType::default_for_current_platform() else {
+            return Err(HostError::GuiUnsupportedApi);
+        };
         let config = GuiConfiguration {
-            api_type: GuiApiType::WIN32,
+            api_type,
             is_floating: false,
         };
         if !gui.is_api_supported(&handle, config) {
@@ -611,7 +613,7 @@ impl ClapInstanceGuard {
             created = true;
             gui.set_scale(&handle, scale).map_err(HostError::Gui)?;
             let size = gui.get_size(&handle).ok_or(HostError::GuiNoSize)?;
-            raw::gui_set_parent(&gui, &handle, parent_hwnd).map_err(HostError::Gui)?;
+            raw::gui_set_parent(&gui, &handle, api_type, parent).map_err(HostError::Gui)?;
             gui.show(&handle).map_err(HostError::Gui)?;
             Ok(size)
         })();

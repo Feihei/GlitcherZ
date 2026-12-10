@@ -18,11 +18,12 @@
 //!   caller's [`ClapInstanceGuard`]); the soundness of the plugin callbacks
 //!   themselves is the plugin author's responsibility (as with all DAW
 //!   hosts).
-//! - [`gui_set_parent`]: wraps the unsafe `Window::from_win32_hwnd` +
-//!   `PluginGui::set_parent` pair. The window-handle validity contract is
-//!   the caller's (the parent window must stay alive until the plugin GUI
-//!   is destroyed); the host upholds it by closing all editors before
-//!   releasing the owning window or guard (see
+//! - [`gui_set_parent`]: wraps the unsafe `Window::from_*` +
+//!   `PluginGui::set_parent` pair (the constructor is picked from the
+//!   negotiated API: Win32 HWND / Cocoa `NSView` / X11 window id). The
+//!   window-handle validity contract is the caller's (the parent window must
+//!   stay alive until the plugin GUI is destroyed); the host upholds it by
+//!   closing all editors before releasing the owning window or guard (see
 //!   `.agents/spec/plugin-gui.md` §4.3).
 //! - [`flush_params`]: invokes the params extension's `flush` callback
 //!   directly (empty in queue, stack-local out queue) because the clack
@@ -36,13 +37,13 @@
 //! return errors, not UB).
 #![allow(unsafe_code)]
 
-use std::ffi::{c_char, c_void};
+use std::ffi::{c_char, c_ulong, c_void};
 use std::path::Path;
 use std::ptr::NonNull;
 
 use clack_common::events::event_types::ParamValueEvent;
 use clack_common::events::io::EventBuffer;
-use clack_extensions::gui::{GuiError, PluginGui};
+use clack_extensions::gui::{GuiApiType, GuiError, PluginGui, Window};
 use clack_host::entry::{PluginEntry, PluginEntryError};
 use clack_host::plugin::PluginMainThreadHandle;
 use clap_sys::ext::params::{CLAP_EXT_PARAMS, clap_param_info, clap_plugin_params};
@@ -51,21 +52,43 @@ use clap_sys::string_sizes::{CLAP_NAME_SIZE, CLAP_PATH_SIZE};
 
 use crate::ClapParamInfo;
 
-/// Attaches the plugin GUI to a Win32 parent window (the gui extension's
+/// Attaches the plugin GUI to a platform parent window (the gui extension's
 /// `set_parent` call).
+///
+/// `api_type` is the API the host negotiated in
+/// [`crate::ClapInstanceGuard::open_editor`]; the handle is interpreted
+/// accordingly — a Win32 `HWND`, a Cocoa `NSView*` or an X11 window id.
 ///
 /// # Safety (preconditions guaranteed by the caller)
 ///
-/// `hwnd` must be a valid, alive window handle. Per the clack contract the
-/// window must remain valid until the plugin GUI is destroyed.
+/// `parent` must be a valid, alive window handle of that API. Per the clack
+/// contract the window must remain valid until the plugin GUI is destroyed.
 pub(crate) fn gui_set_parent(
     gui: &PluginGui,
     plugin: &PluginMainThreadHandle,
-    hwnd: *mut c_void,
+    api_type: GuiApiType<'_>,
+    parent: *mut c_void,
 ) -> Result<(), GuiError> {
+    debug_assert!(
+        api_type == GuiApiType::WIN32
+            || api_type == GuiApiType::COCOA
+            || api_type == GuiApiType::X11,
+        "only the embeddable APIs reach set_parent"
+    );
     // SAFETY: window validity is the caller's contract (see above); the
-    // plugin handle is alive while the guard holds the instance.
-    unsafe { gui.set_parent(plugin, clack_extensions::gui::Window::from_win32_hwnd(hwnd)) }
+    // plugin handle is alive while the guard holds the instance. The
+    // constructors only wrap the handle, they never dereference it.
+    unsafe {
+        let window = if api_type == GuiApiType::WIN32 {
+            Window::from_win32_hwnd(parent)
+        } else if api_type == GuiApiType::COCOA {
+            Window::from_cocoa_nsview(parent)
+        } else {
+            // X11: the "handle" is an XID, not a pointer.
+            Window::from_x11_handle(parent as c_ulong)
+        };
+        gui.set_parent(plugin, window)
+    }
 }
 
 /// Enumerates all parameter metadata from a raw plugin instance; returns an

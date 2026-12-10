@@ -78,6 +78,14 @@ pub const GUI_FAKE_REQUESTED_SIZE: GuiSize = GuiSize {
 /// host's `request_flush` → `flush` read-back path.
 pub const GUI_EDIT_AMPLITUDE: f64 = 0.75;
 
+/// The embedding API a host on this build's platform asks for (Win32 on
+/// Windows, Cocoa on macOS, X11 on the other Unix targets). The fake GUI
+/// answers the negotiation like a plugin built for this platform, so the
+/// host's protocol tests pass on every CI target.
+fn platform_api() -> GuiApiType<'static> {
+    GuiApiType::default_for_current_platform().unwrap_or(GuiApiType::WIN32)
+}
+
 /// Plugin shared state (main thread + audio thread): amplitude, stored
 /// atomically as an f64 bit pattern, plus the gui call observation state
 /// and the pending-GUI-edit flag the flush read-back consumes.
@@ -397,15 +405,16 @@ impl PluginStateImpl for SineMainThread<'_> {
 }
 
 impl PluginGuiImpl for SineMainThread<'_> {
-    /// Only Win32 embedding is supported (the fake GUI never opens a
-    /// window, but the negotiation answers like a Windows plugin).
+    /// Only embedded windows on this platform's API are supported (the fake
+    /// GUI never opens a window, but the negotiation answers like a plugin
+    /// built for this platform).
     fn is_api_supported(&self, configuration: GuiConfiguration) -> bool {
-        configuration.api_type == GuiApiType::WIN32 && !configuration.is_floating
+        configuration.api_type == platform_api() && !configuration.is_floating
     }
 
     fn get_preferred_api(&self) -> Option<GuiConfiguration<'_>> {
         Some(GuiConfiguration {
-            api_type: GuiApiType::WIN32,
+            api_type: platform_api(),
             is_floating: false,
         })
     }

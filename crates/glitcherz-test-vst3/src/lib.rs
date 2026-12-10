@@ -112,6 +112,21 @@ const GUI_MASK_SCALE: f64 = 1024.0;
 const VIEW_WIDTH: i32 = 320;
 const VIEW_HEIGHT: i32 = 240;
 
+/// The platform type a host on this build's OS embeds into (`HWND` on
+/// Windows, `NSView` on macOS, `X11EmbedWindowID` on the other Unix
+/// targets). The fixture answers `isPlatformTypeSupported` like a plugin
+/// built for this platform, so the host's editor tests pass on every CI
+/// target.
+fn supported_platform_type() -> Steinberg::FIDString {
+    #[cfg(target_os = "macos")]
+    let platform_type = Steinberg::kPlatformTypeNSView;
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let platform_type = Steinberg::kPlatformTypeX11EmbedWindowID;
+    #[cfg(not(any(target_os = "macos", unix)))]
+    let platform_type = Steinberg::kPlatformTypeHWND;
+    platform_type
+}
+
 // ---------------------------------------------------------------------------
 // Constants
 // ---------------------------------------------------------------------------
@@ -1208,7 +1223,7 @@ impl IPlugViewTrait for SinePlugView {
         }
         // SAFETY: host-provided NUL-terminated FIDString.
         let requested = unsafe { std::ffi::CStr::from_ptr(r#type) };
-        if requested == unsafe { std::ffi::CStr::from_ptr(Steinberg::kPlatformTypeHWND) } {
+        if requested == unsafe { std::ffi::CStr::from_ptr(supported_platform_type()) } {
             Steinberg::kResultTrue
         } else {
             Steinberg::kResultFalse
