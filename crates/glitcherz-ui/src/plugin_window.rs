@@ -3,26 +3,31 @@
 //! `.agents/spec/embedded-view.md` F-062).
 //!
 //! The host does **not** manipulate the plugin's own window (it never learns
-//! its handle). Instead it creates a plain native child *container* window
-//! (a `STATIC`-class HWND with no painting) and hands that to the plugin via
-//! the gui extension's `set_parent`. The plugin's real window is then a
-//! grandchild, and the host freely repositions the container each frame to
-//! wherever egui laid out the editor area.
+//! its handle). Instead it creates a plain native *container* (on Windows a
+//! `STATIC`-class HWND child with no painting, on macOS a bare `NSView`
+//! subview) and hands that to the plugin via the gui extension's
+//! `set_parent`. The plugin's real view is then a child of the container, and
+//! the host freely repositions the container each frame to wherever egui laid
+//! out the editor area.
 //!
 //! Where that area is comes from `egui::EmbeddedView`: the panel places a
 //! view widget, and the pass reports back the clipped visible rect plus the
 //! parts egui paints over it. This module only turns that report into
-//! `SetWindowPos` / `SetWindowRgn` (F-062 D1).
+//! platform placement (F-062 D1): `SetWindowPos` / `SetWindowRgn` on Windows,
+//! `setFrame:` / `setHidden:` on macOS.
 //!
 //! # SAFETY (module-level rationale)
 //!
 //! - All `unsafe` here is confined to Win32 calls on window handles that
 //!   this module itself created (the container) or that the caller obtained
 //!   from `eframe` (the main window HWND via `raw-window-handle`, valid for
-//!   the whole app lifetime). No plugin-provided pointers are dereferenced.
+//!   the whole app lifetime), plus the matching `NSView` pointer on macOS.
+//!   No plugin-provided pointers are dereferenced.
 //! - Container handles are used only from the UI thread (egui's main
-//!   thread), matching Win32's per-thread message affinity; the container
-//!   is a system class (`STATIC`) with no message handling of its own.
+//!   thread), matching Win32's per-thread message affinity and AppKit's
+//!   main-thread-only rule for views; the Windows container is a system class
+//!   (`STATIC`) with no message handling of its own, the macOS one is a plain
+//!   `NSView` with no drawing of its own.
 //! - Destruction order is the caller's contract (spec §4.3): the plugin
 //!   editor must be closed (`ClapInstanceGuard::close_editor`) **before**
 //!   the container is dropped, so the plugin never sees its parent window
@@ -30,8 +35,9 @@
 //!   any children still attached (a misbehaving plugin) are destroyed by
 //!   the system as part of that, which is safe but undesired.
 // SAFETY: the unsafe calls below are confined to Win32 calls on handles
-// this module created (or the eframe main-window handle); see the
-// module-level rationale above. This is the crate's only unsafe module.
+// this module created (or the eframe main-window handle), and to AppKit calls
+// on the view this module created; see the module-level rationale above.
+// This is the crate's only unsafe module.
 #![cfg_attr(not(windows), allow(unused_variables))]
 #![allow(unsafe_code)]
 
@@ -47,11 +53,10 @@ pub fn editor_view_id(doc_node: u64) -> eframe::egui::Id {
     eframe::egui::Id::unique(("plugin_editor_view", doc_node))
 }
 
-/// A native child-container window owned by the host.
+/// A native container owned by the host (HWND child on Windows, `NSView`
+/// subview on macOS).
 ///
-/// Platform-stub on non-Windows targets (the G2 v1 scope is Windows-only;
-/// the constructor returns `Err` there).
-#[derive(Debug)]
+/// Platform-stub on other targets (the constructor returns `Err` there).
 pub struct PluginWindowContainer {
     #[cfg(windows)]
     hwnd: windows_sys::Win32::Foundation::HWND,
@@ -66,6 +71,24 @@ pub struct PluginWindowContainer {
     /// with `placed` so an unchanged frame stays a no-op (F-062 D6).
     #[cfg(windows)]
     mask: std::cell::Cell<Option<u64>>,
+    /// The container view handed to the plugin as its parent.
+    #[cfg(target_os = "macos")]
+    view: objc2::rc::Retained<objc2_app_kit::NSView>,
+    /// The view's superview: kept to map egui's top-left rects into AppKit's
+    /// (possibly flipped) coordinate space.
+    #[cfg(target_os = "macos")]
+    parent: objc2::rc::Retained<objc2_app_kit::NSView>,
+    /// Last applied frame (points, egui space) + visibility; the macOS twin
+    /// of the `placed` short-circuit (F-062 D6).
+    #[cfg(target_os = "macos")]
+    placed: std::cell::Cell<Option<(f32, f32, f32, f32)>>,
+}
+
+impl core::fmt::Debug for PluginWindowContainer {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("PluginWindowContainer")
+            .finish_non_exhaustive()
+    }
 }
 
 /// Platform-window errors (creation failure / unsupported platform).
@@ -73,12 +96,15 @@ pub struct PluginWindowContainer {
 pub enum PlatformWindowError {
     #[error("native child window creation failed (os error {0})")]
     CreateFailed(u32),
+    #[error("the native container needs the UI (main) thread")]
+    NotMainThread,
     #[error("embedded plugin editors are not supported on this platform yet")]
     UnsupportedPlatform,
 }
 
 impl PluginWindowContainer {
-    /// Creates a hidden child container under `parent_hwnd`.
+    /// Creates a hidden container inside `parent_hwnd` (Windows: HWND) or
+    /// `parent_ns_view` (macOS: `NSView*`).
     pub fn new(parent_hwnd: *mut c_void) -> Result<Self, PlatformWindowError> {
         Self::new_platform(parent_hwnd)
     }
@@ -99,8 +125,12 @@ impl PluginWindowContainer {
     /// `rect` is the view's visible area and `mask` the part of it the view
     /// may still occupy (both in egui points, client-relative — the same
     /// space `egui::Context` reports); an empty `mask` means "not clipped".
-    /// A degenerate `rect` hides the container. No-op on non-Windows
-    /// platforms.
+    /// A degenerate `rect` hides the container. No-op on platforms without a
+    /// backend.
+    ///
+    /// `mask` is honoured on Windows (window region). macOS has no per-view
+    /// clip shape; AppKit menus and popovers are separate, higher-level
+    /// windows, so they already draw over an embedded view.
     pub fn apply_embedded_view(
         &self,
         rect: eframe::egui::Rect,
@@ -125,17 +155,25 @@ impl Drop for PluginWindowContainer {
             // `STATIC` child needs no message pump interaction.
             windows_sys::Win32::UI::WindowsAndMessaging::DestroyWindow(self.hwnd);
         }
+        #[cfg(target_os = "macos")]
+        {
+            // Detach before the last release: AppKit holds a weak reference to
+            // subviews, and a plugin that outlives us must not keep a dead
+            // parent. Dropping the `Retained` afterwards releases our +1.
+            self.view.removeFromSuperview();
+        }
     }
 }
 
-/// Extracts the main window's native handle (Windows: HWND) from an
-/// eframe frame. Returns `None` on platforms without a Win32 window.
+/// Extracts the main window's native parent from an eframe frame: the HWND on
+/// Windows, the content `NSView*` on macOS. `None` elsewhere.
 pub fn main_window_handle(frame: &eframe::Frame) -> Option<*mut c_void> {
     use raw_window_handle::HasWindowHandle;
     let window = frame.winit_window()?;
     let handle = window.window_handle().ok()?;
     match handle.as_raw() {
         raw_window_handle::RawWindowHandle::Win32(win32) => Some(win32.hwnd.get() as *mut c_void),
+        raw_window_handle::RawWindowHandle::AppKit(appkit) => Some(appkit.ns_view.as_ptr()),
         _ => None,
     }
 }
@@ -347,7 +385,110 @@ mod windows_impl {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+mod macos_impl {
+    use super::*;
+    use objc2::MainThreadMarker;
+    use objc2::rc::Retained;
+    use objc2_app_kit::NSView;
+    use objc2_foundation::{NSPoint, NSRect, NSSize};
+
+    impl PluginWindowContainer {
+        pub(super) fn new_platform(
+            parent_ns_view: *mut c_void,
+        ) -> Result<Self, PlatformWindowError> {
+            // AppKit views are main-thread-only; the host runs on that thread,
+            // but ask instead of assuming (a background call would corrupt
+            // AppKit state rather than fail loudly).
+            let Some(mtm) = MainThreadMarker::new() else {
+                return Err(PlatformWindowError::NotMainThread);
+            };
+            if parent_ns_view.is_null() {
+                return Err(PlatformWindowError::CreateFailed(0));
+            }
+            // SAFETY: `parent_ns_view` is the live content view of the eframe
+            // window (`main_window_handle` read it from the winit window, and
+            // the window outlives the app). `retain` takes our own +1 before
+            // anything else touches it.
+            let parent = unsafe { Retained::retain(parent_ns_view.cast::<NSView>()) }
+                .ok_or(PlatformWindowError::CreateFailed(0))?;
+            let view = NSView::initWithFrame(
+                mtm.alloc(),
+                NSRect {
+                    origin: NSPoint { x: 0.0, y: 0.0 },
+                    size: NSSize {
+                        width: 0.0,
+                        height: 0.0,
+                    },
+                },
+            );
+            view.setHidden(true);
+            parent.addSubview(&view);
+            Ok(Self {
+                view,
+                parent,
+                placed: std::cell::Cell::new(None),
+            })
+        }
+
+        pub(super) fn raw_platform(&self) -> *mut c_void {
+            Retained::as_ptr(&self.view) as *mut c_void
+        }
+
+        /// Pixel-coordinate positioning is a Windows concept (`reposition` is
+        /// only used by the Win32 unit test); macOS goes through
+        /// `apply_view_platform` with egui points.
+        pub(super) fn reposition_platform(&self, _x: i32, _y: i32, _w: i32, _h: i32) {}
+
+        pub(super) fn hide_platform(&self) {
+            self.view.setHidden(true);
+            // The next apply must run unconditionally; `setHidden(false)` is
+            // what reveals the view again.
+            self.placed.set(None);
+        }
+
+        pub(super) fn apply_view_platform(
+            &self,
+            rect: eframe::egui::Rect,
+            _mask: &[eframe::egui::Rect],
+            _pixels_per_point: f32,
+        ) {
+            // egui points are AppKit points: no `pixels_per_point` scaling
+            // here (that factor is about rasterization, not layout).
+            if rect.width() <= 0.0 || rect.height() <= 0.0 {
+                self.hide_platform();
+                return;
+            }
+            // egui's rects have a top-left origin. AppKit's is bottom-left
+            // unless the view overrides `isFlipped` (winit's content view
+            // does, so the common path is the identity); ask, don't assume.
+            let bounds = self.parent.bounds();
+            let y = if self.parent.isFlipped() {
+                rect.top() as f64
+            } else {
+                bounds.size.height - rect.bottom() as f64
+            };
+            let key = (rect.left(), rect.top(), rect.width(), rect.height());
+            if self.placed.get() == Some(key) && !self.view.isHidden() {
+                return;
+            }
+            self.view.setFrame(NSRect {
+                origin: NSPoint {
+                    x: rect.left() as f64,
+                    y,
+                },
+                size: NSSize {
+                    width: rect.width() as f64,
+                    height: rect.height() as f64,
+                },
+            });
+            self.view.setHidden(false);
+            self.placed.set(Some(key));
+        }
+    }
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 mod other_impl {
     use super::*;
 

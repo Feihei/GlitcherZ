@@ -60,3 +60,9 @@ windows-sys = { workspace = true, features = [
     "Win32_Graphics_Gdi",
     "Win32_UI_WindowsAndMessaging",
 ] }
+
+# F-062/M3: the macOS plugin-editor container is an `NSView` subview.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", features = ["NSView"] }
+objc2-foundation = { version = "0.3", features = ["NSGeometry"] }
