@@ -1376,6 +1376,16 @@ impl RollGeom {
         self.area.top() + (self.top_note as f32 - f32::from(note)) * self.row_h
     }
 
+    /// Pitch of the row containing screen `pos` — the inverse of
+    /// [`Self::y_of`]. The row index is floored **before** being subtracted
+    /// from the top note: `floor(top - x)` equals `top - ceil(x)`, which
+    /// read one row below the row the pointer was in and landed every
+    /// draw-on-empty note a row low (mirrors `key_at` on the key column).
+    fn pitch_at(&self, pos: egui::Pos2) -> u8 {
+        let row = ((pos.y - self.area.top()) / self.row_h).floor().max(0.0);
+        (self.top_note as f32 - row).clamp(0.0, 127.0) as u8
+    }
+
     /// Same time axis over another strip (the velocity lane, later the
     /// overlay curve lanes): only the vertical anchor and the left edge move.
     fn over(&self, area: egui::Rect) -> Self {
@@ -2398,11 +2408,7 @@ pub fn show(
     // Ticks stay **clip-local**: every command, modal and clamp is expressed
     // in local ticks, so only the geometry knows about the origin.
     let pointer_tick = |pos: egui::Pos2| geom.local_at(pos.x);
-    let pointer_note = |pos: egui::Pos2| {
-        (top_note as f32 - (pos.y - rect.top()) / row_h)
-            .floor()
-            .clamp(0.0, 127.0) as u8
-    };
+    let pointer_note = |pos: egui::Pos2| geom.pitch_at(pos);
     let hit_note = |pos: egui::Pos2| geom.note_at(data, pos);
     // F-061 D1: the content is free to grow — the window and the neighbouring
     // clips are no longer write limits. Editing stops only at the data start
@@ -4924,6 +4930,28 @@ mod tests {
             row_h: ROW_HEIGHT,
             area: rect,
         }
+    }
+
+    /// Drawing on empty space used to put every note one row below the
+    /// cursor: the pointer's pitch was `floor(top - x)` = `top - ceil(x)`,
+    /// one below the row the pointer was actually in. `pitch_at` floors the
+    /// row index first, so it inverts `y_of` across the whole row — the
+    /// center as well as the pixel just above the next row's boundary.
+    #[test]
+    fn pitch_at_inverts_y_of_across_the_whole_row() {
+        let rect = egui::Rect::from_min_size(egui::pos2(100.0, 200.0), egui::vec2(400.0, 200.0));
+        let g = geom(rect, 0, 1.0, 84);
+        let x = rect.left() + 50.0;
+        for note in [63u8, 70, 84] {
+            let y = g.y_of(note);
+            let mid = egui::pos2(x, y + g.row_h * 0.5);
+            assert_eq!(g.pitch_at(mid), note, "mid of row {note}");
+            let low = egui::pos2(x, y + g.row_h - 0.5);
+            assert_eq!(g.pitch_at(low), note, "bottom pixel of row {note}");
+        }
+        // Past pitch 0's row clamps to 0, as before.
+        let below = egui::pos2(x, g.y_of(0) + 10.0);
+        assert_eq!(g.pitch_at(below), 0);
     }
 
     #[test]

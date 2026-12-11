@@ -60,16 +60,22 @@ pub fn action_button(
     hint: &str,
 ) -> egui::Response {
     let text = egui::RichText::new(label);
-    let mut button = if armed {
-        egui::Button::new(text.color(ARMED)).stroke(egui::Stroke::new(1.0, ARMED))
-    } else {
-        egui::Button::new(text)
-    };
-    // Stable row height: an outlined button must not resize the row the roll
-    // below is measured against.
-    button = button.min_size(egui::vec2(0.0, ui.spacing().interact_size.y));
-    ui.add(button)
-        .on_hover_text(format!("{label} — one-shot ({shortcut})\n{hint}"))
+    // Armed state is an outline painted **inside** the unarmed geometry: a
+    // stroked Button frame would allocate its stroke and grow the row by a
+    // pixel, shifting the roll below while a stationary pointer keeps its
+    // grab point mapped against the old layout.
+    let text = if armed { text.color(ARMED) } else { text };
+    let response =
+        ui.add(egui::Button::new(text).min_size(egui::vec2(0.0, ui.spacing().interact_size.y)));
+    if armed {
+        ui.painter().rect_stroke(
+            response.rect,
+            ui.style().visuals.widgets.inactive.corner_radius,
+            egui::Stroke::new(1.0, ARMED),
+            egui::StrokeKind::Inside,
+        );
+    }
+    response.on_hover_text(format!("{label} — one-shot ({shortcut})\n{hint}"))
 }
 
 #[cfg(test)]
