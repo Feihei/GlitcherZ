@@ -358,23 +358,14 @@ impl GlitcherZApp {
 
         // F-064 D1/D5: route and mute are document facts about *this* node, so
         // each is one undo step; "follow" and "silent" stay separate knobs
-        // because they answer different questions. D10: a hardware input stays
-        // manual for now — retargeting one needs a held-note table on the hub
-        // side, otherwise a click mid-chord leaks a note-off.
-        let hardware = !matches!(current, MidiSource::Computer);
+        // because they answer different questions. Both apply to a hardware
+        // input too (M4): the hub releases the notes a port still holds before
+        // it retargets or mutes, so no note-off is lost mid-chord.
         ui.add_space(6.0);
         ui.label("Route");
         let mut route_choice: Option<bool> = None;
         ui.horizontal(|ui| {
-            let follow_radio = ui
-                .add_enabled(
-                    !hardware,
-                    egui::RadioButton::new(follows, "Follow selection"),
-                )
-                .on_disabled_hover_text(
-                    "Hardware inputs stay manual until the hub can release held notes",
-                );
-            if follow_radio.clicked() && !follows {
+            if ui.radio(follows, "Follow selection").clicked() && !follows {
                 route_choice = Some(true);
             }
             if ui.radio(!follows, "Manual cables").clicked() && follows {
@@ -383,12 +374,7 @@ impl GlitcherZApp {
         });
         ui.weak("Follow plays whichever synth is selected in the patch; manual only follows the cables.");
         let mut muted_now = muted;
-        let mute_box = ui
-            .add_enabled(!hardware, egui::Checkbox::new(&mut muted_now, "Mute"))
-            .on_disabled_hover_text(
-                "Hardware inputs stay manual until the hub can release held notes",
-            );
-        if mute_box.changed() {
+        if ui.checkbox(&mut muted_now, "Mute").changed() {
             self.set_keyboard_mute(node, muted_now);
         }
         if let Some(follow) = route_choice {

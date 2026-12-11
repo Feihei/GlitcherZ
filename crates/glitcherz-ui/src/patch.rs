@@ -1293,25 +1293,16 @@ fn keyboard_mute_badge_rect(r: Rect, zoom: f32) -> Rect {
 /// a silent input is a state, not a detail, and dimming alone would read as
 /// "the keyboard is broken".
 ///
+/// Applies to a computer keyboard and a hardware port alike (M4): the hub
+/// releases the notes a port still holds before it drops the route, so muting
+/// mid-chord is safe either way.
+///
 /// Returns `true` when the click asked for the opposite state.
-fn keyboard_mute_badge(
-    ui: &mut egui::Ui,
-    node: u64,
-    r: Rect,
-    z: f32,
-    muted: bool,
-    enabled: bool,
-) -> bool {
+fn keyboard_mute_badge(ui: &mut egui::Ui, node: u64, r: Rect, z: f32, muted: bool) -> bool {
     let badge = keyboard_mute_badge_rect(r, z);
     let resp = ui.interact(badge, ui.scope_id().with(("vk_mute", node)), Sense::click());
-    let hot = enabled && resp.hovered();
-    let (fill, stroke, text) = if !enabled {
-        (
-            Color32::from_gray(30),
-            Color32::from_gray(52),
-            Color32::from_gray(96),
-        )
-    } else if muted {
+    let hot = resp.hovered();
+    let (fill, stroke, text) = if muted {
         (
             Color32::from_rgb(96, 58, 34),
             Color32::from_rgb(226, 158, 96),
@@ -1346,21 +1337,13 @@ fn keyboard_mute_badge(
         FontId::proportional((10.0 * z).clamp(8.0, 14.0)),
         text,
     );
-    let resp = resp.on_hover_cursor(if enabled {
-        egui::CursorIcon::PointingHand
-    } else {
-        egui::CursorIcon::Default
-    });
-    let resp = if enabled {
-        resp.on_hover_text(if muted {
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(if muted {
             "Unmute keyboard (the route is kept)"
         } else {
             "Mute keyboard (keeps the route, stops dispatching)"
         })
-    } else {
-        resp.on_hover_text("Hardware inputs stay manual until the hub can release held notes")
-    };
-    resp.clicked()
+        .clicked()
 }
 
 /// One row of the recording-source list carried into the patch (R4).
@@ -5742,7 +5725,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut PatchState, deps: PatchDeps<'_>) -> V
             let PatchId::Node(doc_id) = id else {
                 continue;
             };
-            let Some(node @ NodeDoc::Keyboard { source, .. }) = deps.doc.node_by_id(doc_id) else {
+            let Some(node @ NodeDoc::Keyboard { .. }) = deps.doc.node_by_id(doc_id) else {
                 continue;
             };
             let Some(r) = state.screen_rect(rect.min, id, &deps) else {
@@ -5752,11 +5735,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut PatchState, deps: PatchDeps<'_>) -> V
                 continue;
             }
             let muted = node.is_muted();
-            // D10: a hardware input stays manual until the hub keeps a held
-            // table, so muting one would leak note-offs — same gate as the
-            // Inspector's checkbox.
-            let enabled = !matches!(source, MidiSource::Device(_));
-            if keyboard_mute_badge(ui, doc_id, r, state.zoom, muted, enabled) {
+            if keyboard_mute_badge(ui, doc_id, r, state.zoom, muted) {
                 actions.push(PatchAction::KeyboardMute {
                     node: doc_id,
                     muted: !muted,

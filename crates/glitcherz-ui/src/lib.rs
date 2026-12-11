@@ -2479,7 +2479,10 @@ impl GlitcherZApp {
     /// automatic poll keeps the handles and only reopens ports that actually
     /// appeared or vanished.
     fn reconnect_midi_ports(&mut self) -> Result<(), glitcherz_engine::MidiInputError> {
-        self.midi_hub.close_all();
+        // Closing releases the notes each port still holds: a controller can go
+        // silent mid-chord, and the reopened port must not inherit a stuck note.
+        let sender = self.engine.command_sender();
+        self.midi_hub.close_all(&sender);
         self.midi_bindings.clear();
         self.refresh_midi_ports()
     }

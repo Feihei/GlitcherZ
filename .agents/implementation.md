@@ -86,7 +86,7 @@
 | F-061 | clip 窗口跟随的软上限（内容自由写入 + 邻居上限 + `midi.notes_paste`） | EDIT / PROJ / UI | `clip-window-cap.md` | M1–M3 ✅ |
 | F-062 | 插件编辑器接入 `egui::EmbeddedView`（几何/可见性交给 egui，Win32 region 裁剪，macOS `NSView` 容器，Linux X11 子窗口 + SHAPE，宿主层按平台握手） | PLUG / UI | `embedded-view.md` | M1–M4 ✅（macOS / Linux 仅编译验证） |
 | F-063 | 任意轨道 / 通道删除（timeline 轨道头 ×、mixer 通道条 ×；引擎复用 reorder 的 `apply_document` 重建路径，后方索引与 sequencer clip 表重编号） | EDIT / MIX / UI | `track-channel-removal.md` | ✅ |
-| F-064 | 键盘输入节点路由（source / route 正交：`follow` 跟随选中 + 显式连线 = pin + 正交 `muted` 开关；隐式路由不写文档、只画虚线 ghost；录音接管优先；Device 侧因缺 held 表延后到 M4） | PATCH / UI | `keyboard-input.md` | M1–M3 ✅ / M4 待做 |
+| F-064 | 键盘输入节点路由（source / route 正交：`follow` 跟随选中 + 显式连线 = pin + 正交 `muted` 开关；隐式路由不写文档、只画虚线 ghost；录音接管优先；`Device` 与 `Computer` 同权，hub `PortRoute` held 表负责 retarget / 关端口补 Off） | PATCH / UI / ENGINE | `keyboard-input.md` | M1–M4 ✅ |
 
 > 无独立 spec 的历史条目（transport / 文件管理 U2 / U10 / U14 / I 系列 / B2 / W3a–c 等）保留字母别名，不做回溯编号；新特性一律先写 spec 再领号。
 
@@ -933,7 +933,7 @@ G1（gui 扩展宿主）/ G2（Win32 嵌入容器）/ G3（参数回接）已落
 
 `NodeDoc::Keyboard{node_id, track, source}` 是文档里**唯一没有引擎对应物的节点变体**：不进引擎图、不建 processor、不占 slot（`install_node` 首行早退，`node_map` 里查不到它）。它的语义全靠文档的**绑定 + 连线**（"A 设计"，2026-10-22 定）：
 
-> **2026-12-11 注**：本节的路由决策（「无 fallback」「先接线才响」「fan-out 与选中无关」）将由 **F-064**（`spec/keyboard-input.md`，草稿）取代——source 与 route 正交、显式连线 = pin、跟随选中为默认、`muted` 为独立开关、隐式路由不写文档只画虚线 ghost。落地后本节按 F-064 修订，**勿再按旧条文评审**。以下内容保留为现状与历史实现要点。
+> **2026-12-11 注**：本节的路由决策（「无 fallback」「先接线才响」「fan-out 与选中无关」）**已被 F-064 取代**（`spec/keyboard-input.md`，M1–M4 当日交付）——source 与 route 正交、显式连线 = pin、跟随选中为默认、`muted` 为独立开关、隐式路由不写文档只画虚线 ghost、`Device` 与 `Computer` 同权。**勿再按旧条文评审**；以下内容只保留节点本体与历史实现要点。
 
 - **绑定（A 设计）**：`source: MidiSource = Computer | Device(name)`，`#[serde(default)] = Computer`。**一源一节点**由 `validate` 强制（`validate_rejects_two_nodes_bound_to_the_same_source`）；`create_patch_node` 在已有 Computer 节点时拒绝再加一个（否则写出自己 validate 会拒的文档）。`track` 只作 patch 摆放分组，**不再是路由依据**。
 - **无 fallback**：`send_to_vk_targets` 在 `vk_targets` 为空时只发一次状态提示（"cable the input node to an instrument (Ctrl+L)"）然后静音——旧的 `EngineCommand::Note { track }` 回落分支已删除。`send_note_event_at(doc, event)` 只做 `node_map` 查表，查不到就丢（节点刚删）。`--auto-play-note` 例外：它直发 `EngineCommand::Note { track }`，因为那是音频链诊断，不是路由。
@@ -958,7 +958,7 @@ spec：`spec/keyboard-input.md`（D1–D14）。替换 G6 的路由口径：**so
 - **状态栏**：`Keys → T3 (selection)` / `T3 (pinned)` / `T2 rec` / `none` / `none (muted)`，与输入面板文案同一套措辞。
 - **默认工程**：不再写 `keyboard → 乐器` 连线（`default_project_graph_is_fully_explicit` 的连线数 4 → 3），新工程靠 follow + Track 1 回落开箱能弹。
 - **mute 的释放**：不新增引擎命令，靠 `refresh_vk_targets` 既有的「掉出目标补 Off」；不能用 `EngineCommand::Panic`（全局，会把回放一起掐）。
-- **未做（M4）**：`Device` 的 follow / mute——`MidiInputHub::set_bindings` 只重发布 targets、没有 held 表，目标一变就漏 NoteOff；补表后再开放，顺带修「拔线未送 Off」。
+- **M4 · hub held 表（`midi_input.rs`）**：`OpenPort.targets: Arc<Mutex<Vec<MidiTarget>>>` 换成 `Arc<Mutex<PortRoute>>`，`PortRoute { targets: Vec<MidiTarget>, held: [bool; 128] }`。回调在**同一把锁**内先 `track(parsed)` 更新 held、再拷贝 targets 到栈数组，所以「哪些音在响」与「发给了谁」不会分家（不能先投递后记录：队列满丢 NoteOn 时也要记下，宁可多补一条 off）。三条路径都在切换前 `release` 到**旧**目标：`retarget`（`set_bindings` 对已开端口）、端口关闭（`retain` 里，含「backend 不再报告」= 拔线）、`close_all`。`retarget` 对**相同列表是 no-op**——`sync_midi_bindings` 每帧都会调，重发就会把每个音都掐断。`close_all` 因此加了 `&CommandSender` 参数（UI 先 `self.engine.command_sender()` 再 `self.midi_hub.close_all(&sender)`，否则借用冲突）。held 表按**音高**定容 128 槽而不是「≤32 键」：`NoteEvent` 不带 channel，MIDI 音高本来就是固定域。`Device` 的 follow / mute 随之解禁（面板 `add_enabled` 门禁与画布徽标的 `enabled` 分支都删掉）。单测 4 条：释放到旧目标 / off 清槽 / 同列表不打断 / 多目标各收一条 off。顺带修掉「拔线未送 Off」这个既有隐患。
 
 ### VST3 编辑器镜像（G7，spec `plugin-gui.md` §9，2026-10-21）
 

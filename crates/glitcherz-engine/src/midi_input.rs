@@ -42,11 +42,91 @@ pub enum MidiTarget {
 /// than this is truncated (the document's fan-out cap is far smaller).
 const MAX_CALLBACK_TARGETS: usize = 8;
 
-/// One open port: the connection (kept alive by `_conn`) plus the target list
-/// its callback reads.
+/// What one open port's callback reads: the live destination list plus the
+/// notes the port has turned on and not yet turned off.
+///
+/// The held table is what lets the hub **release** a controller's notes when
+/// the route changes underneath it — the node retargeted, muted, or the port
+/// disappearing. A controller never sends note-offs for keys it was still
+/// holding when the destination stopped listening, so without this table those
+/// notes stay stuck on forever.
+struct PortRoute {
+    /// Live destinations (see [`MidiTarget`]).
+    targets: Vec<MidiTarget>,
+    /// 128 pitches, never allocated: the callback must not allocate, and MIDI
+    /// pitches are a fixed `0..=127` domain. Channels are folded together
+    /// because [`NoteEvent`] carries no channel — a note held on any channel is
+    /// held, which is also how the engine hears it downstream.
+    held: [bool; 128],
+}
+
+impl PortRoute {
+    fn new(targets: Vec<MidiTarget>) -> Self {
+        Self {
+            targets,
+            held: [false; 128],
+        }
+    }
+
+    /// Records the note state one parsed message implies.
+    fn track(&mut self, parsed: ParsedEvent) {
+        match parsed {
+            ParsedEvent::Note(NoteEvent::On { note, .. }) => self.hold(note, true),
+            ParsedEvent::Note(NoteEvent::Off { note }) => self.hold(note, false),
+            // Controllers are stateless at this level: pitch bend and CCs are
+            // absolute or re-sent, so they need no release.
+            ParsedEvent::Ctrl(_) => {}
+        }
+    }
+
+    fn hold(&mut self, note: u8, on: bool) {
+        if let Some(slot) = self.held.get_mut(usize::from(note)) {
+            *slot = on;
+        }
+    }
+
+    /// Sends a note-off for every held pitch to the **current** targets, then
+    /// clears the table. Returns how many pitches were released.
+    ///
+    /// Dropping a command on a full queue is fine here: the note never played
+    /// or the queue is already draining, and a stuck note is worse than a lost
+    /// one.
+    fn release(&mut self, sender: &CommandSender) -> usize {
+        let mut released = 0;
+        for note in 0..128u8 {
+            if !self.held[usize::from(note)] {
+                continue;
+            }
+            for &target in &self.targets {
+                deliver(sender, target, ParsedEvent::Note(NoteEvent::Off { note }));
+            }
+            released += 1;
+        }
+        self.held = [false; 128];
+        released
+    }
+
+    /// Replaces the destination list, releasing held notes first. Returns how
+    /// many pitches had to be released.
+    ///
+    /// The same list is a no-op — [`MidiInputHub::set_bindings`] republishes
+    /// every frame, and re-releasing there would cut every note the moment the
+    /// document re-resolves to the same route.
+    fn retarget(&mut self, next: Vec<MidiTarget>, sender: &CommandSender) -> usize {
+        if self.targets == next {
+            return 0;
+        }
+        let released = self.release(sender);
+        self.targets = next;
+        released
+    }
+}
+
+/// One open port: the connection (kept alive by `_conn`) plus the route its
+/// callback reads.
 struct OpenPort {
     port: String,
-    targets: Arc<Mutex<Vec<MidiTarget>>>,
+    route: Arc<Mutex<PortRoute>>,
     _conn: MidiInputConnection<()>,
 }
 
@@ -140,13 +220,22 @@ impl MidiInputHub {
         self.open.iter().any(|p| p.port == port)
     }
 
-    /// Drops every connection. The next [`Self::set_bindings`] reopens them
-    /// from scratch — the manual "Refresh devices" escape hatch for a port
-    /// whose connection went dead without the backend dropping the endpoint
-    /// (so the name never leaves the enumeration and the stale handle would
-    /// otherwise be kept forever).
-    pub fn close_all(&mut self) {
-        self.open.clear();
+    /// Drops every connection, releasing the notes each port still holds. The
+    /// next [`Self::set_bindings`] reopens them from scratch — the manual
+    /// "Refresh devices" escape hatch for a port whose connection went dead
+    /// without the backend dropping the endpoint (so the name never leaves the
+    /// enumeration and the stale handle would otherwise be kept forever).
+    pub fn close_all(&mut self, sender: &CommandSender) {
+        for open in self.open.drain(..) {
+            let mut route = open.route.lock().unwrap_or_else(PoisonError::into_inner);
+            let released = route.release(sender);
+            if released > 0 {
+                log::debug!(
+                    "MIDI input '{}': released {released} held note(s)",
+                    open.port
+                );
+            }
+        }
     }
 
     /// Counters shared with the callbacks.
@@ -157,6 +246,12 @@ impl MidiInputHub {
     /// Applies the desired `(port, targets)` binding list: opens ports that
     /// appeared, drops ports that left the list (or vanished from the backend),
     /// and republishes the target list of the ports that stay.
+    ///
+    /// **A route change releases first.** Every retarget and every close sends
+    /// a note-off for each pitch the port still holds to the *old* targets, so
+    /// a mute, a selection follow or an unplug can never leave a note ringing
+    /// on an instrument that stopped listening. Republishing the same list is a
+    /// no-op, which is what lets the UI call this every frame.
     ///
     /// Ports that are bound but absent from the backend are **skipped and
     /// reported** in the returned list rather than failing the whole batch: one
@@ -179,14 +274,34 @@ impl MidiInputHub {
         //    changes, so the allocation is negligible.
         let present = self.ports.clone();
         self.open.retain(|open| {
-            present.contains(&open.port) && bindings.iter().any(|(port, _)| port == &open.port)
+            let wanted =
+                present.contains(&open.port) && bindings.iter().any(|(port, _)| port == &open.port);
+            if !wanted {
+                let mut route = open.route.lock().unwrap_or_else(PoisonError::into_inner);
+                let released = route.release(sender);
+                if released > 0 {
+                    log::debug!(
+                        "MIDI input '{}': port closed, released {released} held note(s)",
+                        open.port
+                    );
+                }
+            }
+            wanted
         });
 
         let mut missing = Vec::new();
         for (port, targets) in bindings {
-            // 2. Existing connection: just republish the targets.
+            // 2. Existing connection: republish the targets (releasing what the
+            //    old route still holds, unless it is the same route).
             if let Some(open) = self.open.iter_mut().find(|o| &o.port == port) {
-                *open.targets.lock().unwrap_or_else(PoisonError::into_inner) = targets.clone();
+                let mut route = open.route.lock().unwrap_or_else(PoisonError::into_inner);
+                let released = route.retarget(targets.clone(), sender);
+                if released > 0 {
+                    log::debug!(
+                        "MIDI input '{}': rerouted, released {released} held note(s)",
+                        open.port
+                    );
+                }
                 continue;
             }
             // 3. New binding: open the port.
@@ -214,8 +329,8 @@ impl MidiInputHub {
             .find(|p| input.port_name(p).is_ok_and(|n| n == port))
             .ok_or_else(|| MidiInputError::PortMissing(port.to_string()))?;
 
-        let targets = Arc::new(Mutex::new(targets));
-        let cb_targets = targets.clone();
+        let route = Arc::new(Mutex::new(PortRoute::new(targets)));
+        let cb_route = route.clone();
         let cb_sender = sender.clone();
         let stats = self.stats.clone();
         let conn = input.connect(
@@ -228,12 +343,15 @@ impl MidiInputHub {
                 };
                 // Copy the routing snapshot into a stack array: holding the
                 // lock across the sends would serialize the callback against
-                // the UI thread for no reason.
+                // the UI thread for no reason. The held table is updated under
+                // the same lock, so "which notes are on" and "where they were
+                // sent" can never disagree.
                 let mut buf = [MidiTarget::Track(0); MAX_CALLBACK_TARGETS];
                 let count = {
-                    let guard = cb_targets.lock().unwrap_or_else(PoisonError::into_inner);
-                    let count = guard.len().min(MAX_CALLBACK_TARGETS);
-                    buf[..count].copy_from_slice(&guard[..count]);
+                    let mut guard = cb_route.lock().unwrap_or_else(PoisonError::into_inner);
+                    guard.track(parsed);
+                    let count = guard.targets.len().min(MAX_CALLBACK_TARGETS);
+                    buf[..count].copy_from_slice(&guard.targets[..count]);
                     count
                 };
                 for target in &buf[..count] {
@@ -247,7 +365,7 @@ impl MidiInputHub {
 
         Ok(OpenPort {
             port: port.to_string(),
-            targets,
+            route,
             _conn: conn,
         })
     }
@@ -337,7 +455,7 @@ fn parse_message(message: &[u8]) -> Option<ParsedEvent> {
 
 #[cfg(test)]
 mod tests {
-    use super::{MidiTarget, ParsedEvent, deliver, parse_message};
+    use super::{MidiTarget, ParsedEvent, PortRoute, deliver, parse_message};
     use crate::engine::CommandSender;
     use crate::realtime::commands::{EngineCommand, NoteEvent, command_channel};
     use crate::realtime::sequencer::{RtCtrl, RtCtrlKind};
@@ -462,6 +580,96 @@ mod tests {
             ParsedEvent::Ctrl(RtCtrl::new(0, 0, RtCtrlKind::Cc(7), 100))
         ));
         assert!(matches!(rx.pop(), Ok(EngineCommand::Ctrl { track: 2, .. })));
+    }
+
+    /// R3 / F-064 M4: the hub must release what a controller is still holding
+    /// when the route goes away — a rerouted or muted input otherwise leaves
+    /// its notes stuck on an instrument that stopped listening.
+    #[test]
+    fn held_notes_are_released_to_the_old_route() {
+        let (tx, mut rx) = sender();
+        let mut route = PortRoute::new(vec![MidiTarget::Node(7)]);
+        route.track(ParsedEvent::Note(NoteEvent::On {
+            note: 60,
+            velocity: 1.0,
+        }));
+        route.track(ParsedEvent::Note(NoteEvent::On {
+            note: 64,
+            velocity: 1.0,
+        }));
+        assert_eq!(route.release(&tx), 2);
+        let mut offs = Vec::new();
+        while let Ok(cmd) = rx.pop() {
+            let EngineCommand::NoteAtNode { node_id, event } = cmd else {
+                panic!("expected a node-addressed note");
+            };
+            assert_eq!(node_id, 7, "the off goes to the instrument it played");
+            let NoteEvent::Off { note } = event else {
+                panic!("expected a note-off");
+            };
+            offs.push(note);
+        }
+        offs.sort_unstable();
+        assert_eq!(offs, vec![60, 64], "every held pitch is released");
+        assert_eq!(route.release(&tx), 0, "the table is empty afterwards");
+    }
+
+    #[test]
+    fn a_note_off_clears_the_held_slot() {
+        let (tx, _rx) = sender();
+        let mut route = PortRoute::new(vec![MidiTarget::Node(1)]);
+        route.track(ParsedEvent::Note(NoteEvent::On {
+            note: 60,
+            velocity: 1.0,
+        }));
+        route.track(ParsedEvent::Note(NoteEvent::Off { note: 60 }));
+        assert_eq!(route.release(&tx), 0, "a released key needs no note-off");
+    }
+
+    #[test]
+    fn republishing_the_same_route_keeps_the_notes() {
+        // `set_bindings` runs whenever the UI's routing snapshot changes; the
+        // document re-resolving to the same targets must not cut a note.
+        let (tx, mut rx) = sender();
+        let mut route = PortRoute::new(vec![MidiTarget::Node(3)]);
+        route.track(ParsedEvent::Note(NoteEvent::On {
+            note: 72,
+            velocity: 1.0,
+        }));
+        assert_eq!(route.retarget(vec![MidiTarget::Node(3)], &tx), 0);
+        assert!(rx.pop().is_err(), "an unchanged route sends nothing");
+        assert_eq!(route.release(&tx), 1, "the note is still held");
+    }
+
+    #[test]
+    fn rerouting_releases_to_every_old_target_first() {
+        let (tx, mut rx) = sender();
+        let mut route = PortRoute::new(vec![MidiTarget::Node(3), MidiTarget::Track(1)]);
+        route.track(ParsedEvent::Note(NoteEvent::On {
+            note: 55,
+            velocity: 1.0,
+        }));
+        assert_eq!(route.retarget(vec![MidiTarget::Node(9)], &tx), 1);
+        let mut node_offs = 0;
+        let mut track_offs = 0;
+        while let Ok(cmd) = rx.pop() {
+            match cmd {
+                EngineCommand::NoteAtNode { node_id, event } => {
+                    assert_eq!(node_id, 3, "the off goes to the old node");
+                    assert!(matches!(event, NoteEvent::Off { note: 55 }));
+                    node_offs += 1;
+                }
+                EngineCommand::Note { track, event } => {
+                    assert_eq!(track, 1);
+                    assert!(matches!(event, NoteEvent::Off { note: 55 }));
+                    track_offs += 1;
+                }
+                _ => panic!("unexpected command"),
+            }
+        }
+        assert_eq!((node_offs, track_offs), (1, 1), "both old targets hear it");
+        assert_eq!(route.targets, vec![MidiTarget::Node(9)]);
+        assert_eq!(route.release(&tx), 0, "the table was cleared on release");
     }
 
     #[test]

@@ -41,7 +41,7 @@
 - [x] **Patch 内联选项按钮（F-054，2026-11-29 交付）**：patch 视图 inline 行的 enum 槽渲染为横向按钮排（mode 三按钮）、bool 槽渲染为 Off/On 按钮，`stereo_link` / `sidechain` 补 inline flag 上节点；点击走既有 `SetInlineParam` 路径（undo 与 Inspector 自动一致）——见 `spec/inline-option-buttons.md`。
 - [ ] **egui 0.38 升级（V1 已交付 2026-12-10；V2 = F-062 进行中）**：0.37 → 0.38 的 API 破坏面在本仓库约等于零（`ColorImage` / `compact_menu_style` 全仓未用；`CollapsingHeader` 改收 atoms，`&str`/`String` 由 `IntoAtoms` 覆盖；feature 名一个没变；MSRV 仍是 1.95），工作量集中在**视觉回归**——`Grid` 默认带 `cell_margin` 内边距与斑马纹（16 处）、单行 `TextEdit` 默认垂直居中。真正值钱的是 `egui::EmbeddedView`：它把「原生视图占位 → 裁剪后的可见矩形 → 不可见即隐藏」变成 egui 的契约，正对 `plugin_window.rs` 那套手写 Win32 容器，也是 `spec/plugin-gui.md` D3（NSView / X11 后补）最便宜的路径。建议 V1 框架升级单独一步、V2 EmbeddedView 接入再单独立项。详见下方小节与 `spec/embedded-view.md`（F-062）。
 - [x] **Patch 预设（F-055，2026-12-04 已立项，M1–M4 2026-12-06 交付）**：统一图片段格式（`.glzpatch`）：单节点预设原位应用（保留 `node_id` / 连线 / 自动化），多节点链复用 F-040 集群安装；`presets/patch/` 预设库菜单 + 命名保存弹窗 + 管理模态（重命名 / 删除 / 应用 / 覆盖确认）；选中音频线时按边界端口把片段插入线中；不做引擎嵌套组节点——见 `spec/preset.md`（D1–D16）。
-- [ ] **键盘输入节点路由（F-064，2026-12-11 立项；M1–M3 已交付，M4 待做）**：source / route 正交（`follow` 跟随选中 + 显式连线 = pin + 正交 `muted`），隐式路由不写文档只画虚线 ghost，录音接管优先；`Device` 侧因缺 held 表延后到 M4。详见下方小节与 `spec/keyboard-input.md`。
+- [x] **键盘输入节点路由（F-064，2026-12-11 立项，M1–M4 当日交付）**：source / route 正交（`follow` 跟随选中 + 显式连线 = pin + 正交 `muted`），隐式路由不写文档只画虚线 ghost，录音接管优先；`Device` 与 `Computer` 同权，hub `PortRoute` 的 held 表在 retarget / 关端口 / `close_all` 时向旧目标补 Off（顺带修掉「拔线未送 Off」）。详见下方小节与 `spec/keyboard-input.md`。
 
 ## Patch 预设（F-055，2026-12-04 立项）
 
@@ -447,7 +447,7 @@ Spec：`spec/keyboard-input.md`（D1–D14 + 状态矩阵 + 触点 + M1–M4）�
 - **问题**（已核代码）：① 先接线才能出声，`Ctrl+L`（`patch_ops.rs:2396`）只是补丁；② 拖线路径 `connect_keyboard_midi`（`:2273`）调 `clear_midi_sources`（`:2094`）会顶掉时间轴 MIDI 连线、并顺带删掉 `arp → 合成器`，而 `Ctrl+L` 不清——同一动作两种语义；③ 扇出与选中无关，弹出声要先读 patch。清空本身多余：键盘线不进引擎图（`engine_sync.rs:95`），`validate` 的 `midi_external_in` 不设上限，注释明写 "Timeline + keyboard together stay legal"。
 - **口径**：source（Computer / Device）与 route（follow / manual）正交，各占面板一处；**显式连线 = pin**，优先于选中，删线即回到跟随；`muted` 是正交开关而非第三档（`manual` + 零连线已经是静音，第三档与它重叠）；隐式路由**不进文档**、不产生 undo，只画 transient 虚线 ghost；目标 = 最后一个选中的 instrument（显式 `audition_target`，不看 selection Vec 的几何序），带 MIDI FX 时投给**链首**。
 - **边界**：录音接管仍优先（听的和录的必须是同一音源）；`Device` 的 follow / mute 因 `MidiInputHub` 无 held 表（`midi_input.rs:189` 只重发 targets，目标一变就漏 Off）延后到 M4，v1 只放 `Computer`；多个节点同时 follow 合法（不同物理源、同一目标，不构成 double trigger）。
-- **M1（✅ 2026-12-11）**：修「拖线清源」两处 + 三条回归单测。**M2（✅ 2026-12-11）**：`follow`/`muted` 字段 + `midi_chain_head` + `keyboard_live_routes` 四态化（纯函数，7 条单测），顺带修掉「`vk → arp → 合成器` 时 arp 收不到音符」。**M3（✅ 2026-12-11）**：面板 Route radio + Mute 开关、`audition_target` 粘住与松开后切换、虚线 ghost、muted 压暗 + 标题带可点的 `M` 徽标、状态栏四态、默认工程去连线。**M4**：hub held 表 + 开放 Device，顺带修「拔线未送 Off」。
+- **M1（✅ 2026-12-11）**：修「拖线清源」两处 + 三条回归单测。**M2（✅ 2026-12-11）**：`follow`/`muted` 字段 + `midi_chain_head` + `keyboard_live_routes` 四态化（纯函数，7 条单测），顺带修掉「`vk → arp → 合成器` 时 arp 收不到音符」。**M3（✅ 2026-12-11）**：面板 Route radio + Mute 开关、`audition_target` 粘住与松开后切换、虚线 ghost、muted 压暗 + 标题带可点的 `M` 徽标、状态栏四态、默认工程去连线。**M4（✅ 2026-12-11）**：`PortRoute` held 表（128 槽）+ retarget / 关端口 / `close_all` 先补 Off + 开放 `Device` 的 follow / mute（4 条单测）。
 
 ## 历史系列索引
 
