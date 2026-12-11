@@ -240,12 +240,48 @@ pub struct MidiInputHub {
     /// Port names seen at the last enumeration (cached for the binding menu).
     ports: Vec<String>,
     stats: Arc<MidiInputStats>,
+    /// Called from a port callback whenever a note arrives (see
+    /// [`Self::set_waker`]).
+    waker: WakeSlot,
+}
+
+/// Where the UI's repaint handle lives, shared with every port callback.
+///
+/// A `Mutex` behind an `Arc` rather than a plain `Arc<dyn Fn>` so the waker can
+/// be installed before *or* after ports are opened; the lock is taken on the
+/// MIDI thread only, and only for one note event.
+#[derive(Clone, Default)]
+struct WakeSlot(Arc<Mutex<Option<WakeFn>>>);
+
+/// What the UI hands over: something that schedules a repaint.
+pub type WakeFn = Arc<dyn Fn() + Send + Sync>;
+
+impl WakeSlot {
+    fn call(&self) {
+        let guard = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(wake) = guard.as_ref() {
+            wake();
+        }
+    }
 }
 
 impl MidiInputHub {
     /// An empty hub: no ports open, no enumeration done yet.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Installs the callback a port runs when a **note** arrives.
+    ///
+    /// The UI is event driven: nothing repaints while a controller is being
+    /// played, so the per-frame route resolution (`refresh_vk_targets`,
+    /// `sync_midi_bindings`) simply does not run, and a retarget deferred by
+    /// D8 waits for a frame that never comes — the user sees "I released and
+    /// played again, but it still goes to the old synth until I click". Every
+    /// note therefore wakes the UI once; controllers and clock are ignored, so
+    /// a drifting CC cannot turn into a repaint firehose.
+    pub fn set_waker(&self, wake: WakeFn) {
+        *self.waker.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(wake);
     }
 
     /// Enumerates the input ports the backend currently reports. Allocates
@@ -427,6 +463,7 @@ impl MidiInputHub {
         let cb_route = route.clone();
         let cb_sender = sender.clone();
         let stats = self.stats.clone();
+        let cb_waker = self.waker.clone();
         let conn = input.connect(
             &handle,
             "glitcherz-in",
@@ -441,13 +478,23 @@ impl MidiInputHub {
                 // the same lock, so "which notes are on" and "where they were
                 // sent" can never disagree.
                 let mut buf = [MidiTarget::Track(0); MAX_CALLBACK_TARGETS];
-                let (count, released_all) = {
+                let (count, released_all, sounding) = {
                     let mut guard = cb_route.lock().unwrap_or_else(PoisonError::into_inner);
                     let released_all = guard.track(parsed);
                     let count = guard.targets.len().min(MAX_CALLBACK_TARGETS);
                     buf[..count].copy_from_slice(&guard.targets[..count]);
-                    (count, released_all)
+                    let sounding = guard.held.iter().filter(|on| **on).count();
+                    (count, released_all, sounding)
                 };
+                if matches!(parsed, ParsedEvent::Note(_)) {
+                    // Off-by-one hunting in the held table: the edge that
+                    // releases a deferred retarget is only visible if the
+                    // note-off actually lands here.
+                    log::debug!(
+                        "MIDI in {parsed:?} -> {count} target(s), {sounding} sounding, all_off {}",
+                        stats.all_off.load(Ordering::Relaxed)
+                    );
+                }
                 if released_all {
                     stats.all_off.fetch_add(1, Ordering::Relaxed);
                 }
@@ -463,6 +510,11 @@ impl MidiInputHub {
                         .lock()
                         .unwrap_or_else(PoisonError::into_inner)
                         .apply_pending();
+                }
+                // Wake the UI last: the frame this schedules must see the route
+                // and the held table as the message left them.
+                if matches!(parsed, ParsedEvent::Note(_)) {
+                    cb_waker.call();
                 }
             },
             (),
@@ -565,7 +617,7 @@ fn parse_message(message: &[u8]) -> Option<ParsedEvent> {
 
 #[cfg(test)]
 mod tests {
-    use super::{MidiTarget, ParsedEvent, PortRoute, deliver, parse_message};
+    use super::{MidiInputHub, MidiTarget, ParsedEvent, PortRoute, deliver, parse_message};
     use crate::engine::CommandSender;
     use crate::realtime::commands::{EngineCommand, NoteEvent, command_channel};
     use crate::realtime::sequencer::{RtCtrl, RtCtrlKind};
@@ -722,6 +774,23 @@ mod tests {
         offs.sort_unstable();
         assert_eq!(offs, vec![60, 64], "every held pitch is released");
         assert_eq!(route.release(&tx), 0, "the table is empty afterwards");
+    }
+
+    /// The UI is event driven, so a port callback has to schedule the frame in
+    /// which a deferred retarget can land. Without a waker the call must stay a
+    /// no-op: a headless hub (tests, CLI) has no UI to wake.
+    #[test]
+    fn the_waker_runs_per_call_and_is_optional() {
+        let hub = MidiInputHub::new();
+        hub.waker.call();
+        let seen = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counter = seen.clone();
+        hub.set_waker(std::sync::Arc::new(move || {
+            counter.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }));
+        hub.waker.call();
+        hub.waker.call();
+        assert_eq!(seen.load(std::sync::atomic::Ordering::Relaxed), 2);
     }
 
     /// F-064 D8: the wake a deferred retarget waits for is the *edge* where the

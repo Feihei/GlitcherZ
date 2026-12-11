@@ -2279,6 +2279,15 @@ impl GlitcherZApp {
         // S3c: the export dialog starts at the device rate; the engine moves
         // into the app below, so read it here.
         let device_sample_rate = engine.info().sample_rate;
+        // F-064 D8: a deferred retarget lands on the frame that *sees* the last
+        // note-off, and MIDI input never schedules a frame by itself — playing
+        // a controller left the app unsampled for seconds, so the switch waited
+        // for the next click. Let every note wake the UI.
+        let midi_hub = glitcherz_engine::MidiInputHub::new();
+        {
+            let ctx = cc.egui_ctx.clone();
+            midi_hub.set_waker(Arc::new(move || ctx.request_repaint()));
+        }
         let mut app = Self {
             engine,
             session: glitcherz_command::Session::new(Project {
@@ -2311,7 +2320,7 @@ impl GlitcherZApp {
             vk_deferred_target: None,
             vk_all_off_seen: 0,
             vk_release_wake: false,
-            midi_hub: glitcherz_engine::MidiInputHub::new(),
+            midi_hub,
             midi_ports: Vec::new(),
             midi_bindings: Vec::new(),
             midi_missing: Vec::new(),

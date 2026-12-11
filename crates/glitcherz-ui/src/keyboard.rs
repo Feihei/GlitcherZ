@@ -248,6 +248,11 @@ impl GlitcherZApp {
         // computer keyboard raises the same wake on its last note-off.
         let all_off = self.midi_hub.all_off();
         if all_off != self.vk_all_off_seen {
+            log::debug!(
+                "port release edge {all_off} (was {}), port notes {}",
+                self.vk_all_off_seen,
+                self.midi_hub.held_notes()
+            );
             self.vk_all_off_seen = all_off;
             self.vk_release_wake = true;
         }
@@ -281,7 +286,7 @@ impl GlitcherZApp {
             // One line per wanted change, not per frame: this is the state a
             // user reports as "clicking did nothing".
             log::debug!(
-                "audition target deferred at {:?}, wanted {desired:?} (keys held: {}, port notes: {})",
+                "audition target deferred at {:?}, wanted {desired:?} (keys held: {}, port notes: {}, all_off {all_off})",
                 self.vk_audition_target,
                 self.held_notes.len(),
                 self.midi_hub.held_notes()
