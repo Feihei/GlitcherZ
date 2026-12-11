@@ -131,6 +131,22 @@ const ZOOM_Y_MAX: f32 = 6.0;
 /// Accent color for selected notes / velocity bars.
 const SELECTED: egui::Color32 = egui::Color32::from_rgb(240, 190, 80);
 
+/// Vertical grid tiers in the note area, strongest first: the bar line, the
+/// beat, the snap division. Three levels, not two — a bar line alone leaves
+/// the inside of the bar unreadable: with one faint stroke for everything
+/// between bars, finding "the third beat" is counting pixels.
+const BAR_LINE: egui::Color32 = egui::Color32::from_gray(95);
+const BAR_LINE_WIDTH: f32 = 1.5;
+const BEAT_LINE: egui::Color32 = egui::Color32::from_gray(82);
+const BEAT_LINE_WIDTH: f32 = 1.0;
+const GRID_LINE: egui::Color32 = egui::Color32::from_gray(56);
+const GRID_LINE_WIDTH: f32 = 1.0;
+
+/// Beat lines are skipped below this spacing. Zoomed out to the whole song a
+/// bar is a few pixels wide and a beat every 2–3 px is texture, not
+/// information; the bar line still carries the position there.
+const BEAT_LINE_MIN_PX: f32 = 6.0;
+
 /// Ghost clip notes: the focus clip's note colour at ~22% alpha, premultiplied
 /// so this can stay a `const` (P3, D6). Deliberately *not* velocity-shaded — a
 /// ghost answers "what else is around here", not "how loud is it".
@@ -2551,6 +2567,11 @@ pub fn show(
     //    window is walked **per meter segment**, so a clip spanning a
     //    mid-song change shows both grids (the segment's bars are relative to
     //    the clip origin).
+    //
+    //    The beats are walked on their **own** axis rather than matched
+    //    inside the grid pass: the grid step is the user's snap division, so
+    //    a coarse one (a half note, a bar) never visits the beats at all,
+    //    while a fine one leaves every beat indistinguishable from the rest.
     let grid = grid_ticks.max(1);
     for (index, seg) in meter.segments().iter().enumerate() {
         let seg_start_rel = i64::from(seg.tick) - origin_tick;
@@ -2571,19 +2592,34 @@ pub fn show(
         while tick < to {
             let is_bar_line = (tick - seg_start_rel).rem_euclid(seg_bar_ticks) == 0;
             let x = geom.x_of(tick as f32);
-            let stroke = egui::Stroke::new(
-                if is_bar_line { 1.5 } else { 1.0 },
-                if is_bar_line {
-                    egui::Color32::from_gray(95)
-                } else {
-                    egui::Color32::from_gray(60)
-                },
-            );
+            let stroke = if is_bar_line {
+                egui::Stroke::new(BAR_LINE_WIDTH, BAR_LINE)
+            } else {
+                egui::Stroke::new(GRID_LINE_WIDTH, GRID_LINE)
+            };
             painter.line_segment(
                 [egui::pos2(x, rect.top()), egui::pos2(x, rect.bottom())],
                 stroke,
             );
             tick += grid;
+        }
+
+        // Beats of this segment (the denominator's note value, so 6/8 counts
+        // six). Bar lines are skipped — they already carry the strongest
+        // stroke, and repainting them here would only fatten them.
+        let seg_beat_ticks = i64::from(seg.signature.ticks_per_beat().max(1));
+        if seg_beat_ticks as f32 * geom.ticks_to_x >= BEAT_LINE_MIN_PX {
+            let mut beat = from + (seg_start_rel - from).rem_euclid(seg_beat_ticks);
+            while beat < to {
+                if (beat - seg_start_rel).rem_euclid(seg_bar_ticks) != 0 {
+                    let x = geom.x_of(beat as f32);
+                    painter.line_segment(
+                        [egui::pos2(x, rect.top()), egui::pos2(x, rect.bottom())],
+                        egui::Stroke::new(BEAT_LINE_WIDTH, BEAT_LINE),
+                    );
+                }
+                beat += seg_beat_ticks;
+            }
         }
     }
 
