@@ -423,6 +423,9 @@ impl GlitcherZApp {
                 patch::PatchAction::KeyboardNote { node, note, on } => {
                     self.send_keyboard_node_note(node, note, on);
                 }
+                patch::PatchAction::KeyboardMute { node, muted } => {
+                    self.set_keyboard_mute(node, muted);
+                }
             }
         }
     }

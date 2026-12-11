@@ -982,6 +982,10 @@ pub enum PatchAction {
     /// Virtual keyboard (I1): audition one key. A preview: no document edit,
     /// no undo entry.
     KeyboardNote { node: u64, note: u8, on: bool },
+    /// Keyboard input (F-064 D5): flip one node's mute switch from the badge
+    /// on its box — the same document field the Inspector checkbox writes, so
+    /// the two entry points share one undo step.
+    KeyboardMute { node: u64, muted: bool },
 }
 
 /// Double-click gate: whether the Inspector has anything to show for a node.
@@ -1267,6 +1271,96 @@ fn action_button(ui: &mut egui::Ui, rect: Rect, z: f32, action: &NodeAction) -> 
         })
         .on_hover_text(action.hover);
     action.enabled && resp.clicked()
+}
+
+/// F-064 D5: where the mute badge sits on a keyboard node — the title band's
+/// right end, clamped to stay clickable when zoomed out and to clear the key
+/// strip when zoomed in.
+fn keyboard_mute_badge_rect(r: Rect, zoom: f32) -> Rect {
+    let size = (18.0 * zoom).clamp(12.0, 26.0);
+    Rect::from_center_size(
+        Pos2::new(
+            r.right() - size * 0.75,
+            r.top() + (NODE_TITLE_BAND * 0.5 * zoom).max(size * 0.5),
+        ),
+        Vec2::splat(size),
+    )
+}
+
+/// F-064 D5: the mute badge on a keyboard input node — the same switch the
+/// Inspector's checkbox flips, drawn on the box so a muted input is one click
+/// away from speaking again. Drawn at **every** zoom (unlike the action rows):
+/// a silent input is a state, not a detail, and dimming alone would read as
+/// "the keyboard is broken".
+///
+/// Returns `true` when the click asked for the opposite state.
+fn keyboard_mute_badge(
+    ui: &mut egui::Ui,
+    node: u64,
+    r: Rect,
+    z: f32,
+    muted: bool,
+    enabled: bool,
+) -> bool {
+    let badge = keyboard_mute_badge_rect(r, z);
+    let resp = ui.interact(badge, ui.scope_id().with(("vk_mute", node)), Sense::click());
+    let hot = enabled && resp.hovered();
+    let (fill, stroke, text) = if !enabled {
+        (
+            Color32::from_gray(30),
+            Color32::from_gray(52),
+            Color32::from_gray(96),
+        )
+    } else if muted {
+        (
+            Color32::from_rgb(96, 58, 34),
+            Color32::from_rgb(226, 158, 96),
+            Color32::from_rgb(250, 208, 160),
+        )
+    } else if hot {
+        (
+            Color32::from_gray(70),
+            Color32::from_gray(120),
+            Color32::from_gray(235),
+        )
+    } else {
+        (
+            Color32::from_gray(42),
+            Color32::from_gray(70),
+            Color32::from_gray(150),
+        )
+    };
+    let r = badge.shrink(0.5 * z);
+    let painter = ui.painter().with_clip_rect(r);
+    painter.rect_filled(r, 2.0 * z, fill);
+    painter.rect_stroke(
+        r,
+        2.0 * z,
+        Stroke::new(1.0, stroke),
+        egui::StrokeKind::Inside,
+    );
+    painter.text(
+        r.center(),
+        egui::Align2::CENTER_CENTER,
+        "M",
+        FontId::proportional((10.0 * z).clamp(8.0, 14.0)),
+        text,
+    );
+    let resp = resp.on_hover_cursor(if enabled {
+        egui::CursorIcon::PointingHand
+    } else {
+        egui::CursorIcon::Default
+    });
+    let resp = if enabled {
+        resp.on_hover_text(if muted {
+            "Unmute keyboard (the route is kept)"
+        } else {
+            "Mute keyboard (keeps the route, stops dispatching)"
+        })
+    } else {
+        resp.on_hover_text("Hardware inputs stay manual until the hub can release held notes")
+    };
+    resp.clicked()
 }
 
 /// One row of the recording-source list carried into the patch (R4).
@@ -4481,15 +4575,17 @@ pub fn show(ui: &mut egui::Ui, state: &mut PatchState, deps: PatchDeps<'_>) -> V
     //
     // F-064 D5: a muted input node is the same kind of "route kept, nothing
     // sent", so its cables fade with the dormant ones instead of looking live.
-    let muted_vk = doc
-        .computer_keyboard()
-        .filter(|id| doc.node_by_id(*id).is_some_and(NodeDoc::is_muted));
+    // Judged per cable source: several input nodes may coexist, and only the
+    // muted one goes dark.
     for (i, cable) in doc.cables.iter().enumerate() {
         let Some(bez) = state.cable_controls_indexed(rect.min, i, &deps) else {
             continue;
         };
         let dormant = dormant_cable_track(doc, cable);
-        let from_muted = matches!(cable.from, PortRef::Node(from) if Some(from) == muted_vk);
+        let from_muted = matches!(
+            cable.from,
+            PortRef::Node(from) if doc.node_by_id(from).is_some_and(NodeDoc::is_muted)
+        );
         let dim = dormant.is_some() || from_muted;
         let selected = state.selection.cables.contains(&i);
         let color = if selected {
@@ -4658,9 +4754,12 @@ pub fn show(ui: &mut egui::Ui, state: &mut PatchState, deps: PatchDeps<'_>) -> V
             continue;
         }
         let (stroke, fill) = node_color(id, doc);
-        // F-064 D5: a muted input node is dimmed and labelled — a saved mute
-        // must never read as "the keyboard is broken".
-        let muted = matches!(id, PatchId::Node(node) if Some(node) == muted_vk);
+        // F-064 D5: a muted input node is dimmed — the badge on its title band
+        // says why (a saved mute must never read as "the keyboard is broken").
+        let muted = matches!(
+            id,
+            PatchId::Node(node) if deps.doc.node_by_id(node).is_some_and(NodeDoc::is_muted)
+        );
         let (stroke, fill) = if muted {
             (stroke.gamma_multiply(0.5), fill.gamma_multiply(0.45))
         } else {
@@ -4688,16 +4787,6 @@ pub fn show(ui: &mut egui::Ui, state: &mut PatchState, deps: PatchDeps<'_>) -> V
             FontId::proportional(13.0),
             Color32::from_rgb(225, 225, 228).gamma_multiply(if muted { 0.5 } else { 1.0 }),
         );
-        if muted {
-            painter.text(
-                Pos2::new(r.center().x, r.bottom() - 9.0),
-                egui::Align2::CENTER_CENTER,
-                "muted",
-                FontId::proportional(10.0),
-                Color32::from_rgb(220, 150, 90),
-            );
-        }
-
         // Output ports (the timeline draws one per track with a small label).
         for (port, p) in state.out_ports_screen(rect.min, id, &deps) {
             let port_color = match id {
@@ -5639,6 +5728,40 @@ pub fn show(ui: &mut egui::Ui, state: &mut PatchState, deps: PatchDeps<'_>) -> V
                 .input(|i| i.pointer.any_click() || i.key_pressed(egui::Key::Escape))
         {
             state.pending_input_menu = None;
+        }
+    }
+
+    // ---- F-064 D5: keyboard mute badges ----
+    // One click flips the same document field the Inspector checkbox writes
+    // (one undo step). Hit-tested after the canvas, so a press on the badge
+    // mutes instead of starting a node drag — the same layering the keyboard
+    // strip below relies on.
+    {
+        let ids: Vec<PatchId> = state.positions.keys().copied().collect();
+        for id in ids {
+            let PatchId::Node(doc_id) = id else {
+                continue;
+            };
+            let Some(node @ NodeDoc::Keyboard { source, .. }) = deps.doc.node_by_id(doc_id) else {
+                continue;
+            };
+            let Some(r) = state.screen_rect(rect.min, id, &deps) else {
+                continue;
+            };
+            if !r.intersects(rect) {
+                continue;
+            }
+            let muted = node.is_muted();
+            // D10: a hardware input stays manual until the hub keeps a held
+            // table, so muting one would leak note-offs — same gate as the
+            // Inspector's checkbox.
+            let enabled = !matches!(source, MidiSource::Device(_));
+            if keyboard_mute_badge(ui, doc_id, r, state.zoom, muted, enabled) {
+                actions.push(PatchAction::KeyboardMute {
+                    node: doc_id,
+                    muted: !muted,
+                });
+            }
         }
     }
 
@@ -8699,6 +8822,34 @@ mod tests {
             "Reverb · Track 1"
         );
     }
+    /// F-064 D5: the mute badge lives on the title band and clears the key
+    /// strip at every zoom, so pressing it mutes instead of playing a note.
+    #[test]
+    fn keyboard_mute_badge_stays_on_the_title_band() {
+        let node = Rect::from_min_size(Pos2::new(20.0, 40.0), KEYBOARD_SIZE);
+        for zoom in [0.35, 0.6, 1.0, 2.0, 3.0] {
+            let badge = keyboard_mute_badge_rect(node, zoom);
+            let strip = keyboard_strip_rect(node, zoom);
+            assert!(
+                badge.width() >= 11.0,
+                "clickable when zoomed out: {} at {zoom}",
+                badge.width()
+            );
+            assert!(
+                badge.bottom() <= strip.top(),
+                "never over the keys at zoom {zoom}: {badge:?} vs {strip:?}"
+            );
+            assert!(
+                badge.right() <= node.right() && badge.top() >= node.top(),
+                "inside the box at zoom {zoom}"
+            );
+            assert!(
+                badge.left() >= node.center().x,
+                "on the right half of the title band at zoom {zoom}"
+            );
+        }
+    }
+
     /// I1: the strip maps G-to-G (25 keys) from the view octave; black keys
     /// win over the white row and nothing maps outside the box.
     #[test]

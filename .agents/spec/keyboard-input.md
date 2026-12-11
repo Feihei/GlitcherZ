@@ -36,7 +36,7 @@ G6 把 vk 定义成「输入端口」：**先拉线，才发声**（`plugin-gui.
 | D2 | 默认值 | Computer → `follow`；`Device(port)` → `manual`。控制器通常有明确意图，且硬件路径还缺 held 表（D10）。旧工程零迁移：`Option` 缺省推导即可。**默认工程同时改**：`default_graph_doc` 去掉 `keyboard_midi(vk, track0_voice)` 那条预置线（否则新工程一出生就是 pin 态，跟随选中看不见），单测 `default_project_ships_one_routed_computer_keyboard`（`lib.rs:10408`）改为断言「无连线 + follow」。 |
 | D3 | 隐式路由写不写文档 | **不写**。follow 不生成 `CableDoc`、不入 undo、不改 `GraphDoc`；目标每帧由 UI 解析（沿用 `refresh_vk_targets`，`keyboard.rs:217`）。理由：selection 是纯 UI 态，落成连线会让每点一下都成为一个 undo 步、并把「点选历史」写进工程。补偿：画布画 transient 虚线 ghost（沿 `paint_cable` 的贝塞尔，样式取 `dormant_cable_track` 那条 0.3 alpha 通路，`patch.rs:3551`/`:4470`），不参与 hit-test、选中与删除。 |
 | D4 | 显式连线的地位 | **pin，优先于 follow**。节点有任何 MIDI 出线时按连线投递（多目标合法，即叠音/分层），follow 不生效；删掉最后一条连线自动回到 follow（虚线当场出现）。拖线 = pin，沿用现有手势，不加新命令。 |
-| D5 | 要不要 mute 档 | **要，但做成与 route 正交的 `muted: bool`，不是第三档**。理由：`manual` + 零连线已经是静音，第三档与它语义重叠，且在画面上长得一样、后续行为不同；正交之后才有「保留连线但临时闭麦」。mute 必须 **同时 gate 录音接管**（`keyboard_live_routes` 的 tracks 与 nodes 都清空），并 **先补 Off 再清目标**（丢 note-on 的同时会丢 note-off，按住的音会钉死）。画布：连线用 dormant 的 0.3 alpha，节点压暗 + `muted` 徽标。 |
+| D5 | 要不要 mute 档 | **要，但做成与 route 正交的 `muted: bool`，不是第三档**。理由：`manual` + 零连线已经是静音，第三档与它语义重叠，且在画面上长得一样、后续行为不同；正交之后才有「保留连线但临时闭麦」。mute 必须 **同时 gate 录音接管**（`keyboard_live_routes` 的 tracks 与 nodes 都清空），并 **先补 Off 再清目标**（丢 note-on 的同时会丢 note-off，按住的音会钉死）。画布：连线用 dormant 的 0.3 alpha，节点压暗 + 可点击的 `M` 徽标（标题带右端，与 Inspector 复选框是同一个开关、同一步 undo；任何缩放都画，钳到 12–26px，且不压到键盘条）。 |
 | D6 | 「选中的合成器」怎么定 | `PatchState` 新增显式 `audition_target: Option<u64>`，**不**从 `selected_doc_nodes()` 的顺序推导（`patch.rs:2787` 的 Vec 顺序框选时是几何序，不是点击序）。只在选区含 `Instrument` 时改写；选中效果器 / 混音器 / 空白 → 粘住上一个；载入后无目标 → Track 1 的 instrument。 |
 | D7 | 选中带 MIDI FX 的合成器 | 目标解析的最后一跳是 **MIDI 链头**：从选中合成器沿 `Node→Node` MIDI 入线上溯（`Arpeggiator` / `Portamento`），投给链首而不是合成器本身，否则琶音被绕过、用户以为节点坏了。纯函数 `midi_chain_head(doc, id) -> u64` 放 model。 |
 | D8 | 多个节点都 follow | **允许**，不需要唯一性约束。同一乐器接受多个**外部** MIDI 源本来就合法（`validate` 的 `midi_external_in` 不设上限），两个节点跟随选中只是「两个物理源弹同一个目标」，不构成 double trigger。真正冲突的只有「同一个按键投两次」，与节点数无关。source 唯一性（`lib.rs:6054` 一源一节点）保持不变，它保证不会有两个节点抢同一个设备。 |
@@ -52,9 +52,9 @@ G6 把 vk 定义成「输入端口」：**先拉线，才发声**（`plugin-gui.
 | route | muted | 有连线 | 行为 | 画布 |
 | :--- | :--- | :--- | :--- | :--- |
 | follow | 否 | — | 弹选中的合成器（单目标） | 虚线 ghost 到目标 |
-| follow | 是 | — | 不发声，保留跟随意图；解除后立即生效 | 灰虚线 + `muted` 徽标 |
+| follow | 是 | — | 不发声，保留跟随意图；解除后立即生效 | 灰虚线 + 压暗 + `M` 徽标 |
 | manual | 否 | 有 | 投给全部连线目标（叠音） | 实线 |
-| manual | 是 | 有 | 线保留、不投递 | 0.3 alpha + `muted` 徽标 |
+| manual | 是 | 有 | 线保留、不投递 | 0.3 alpha + 压暗 + `M` 徽标 |
 | manual | 任意 | 无 | 静音 | 无线，`Keys → none` |
 | 任意 | 任意 | `TrackIn{Midi}` | 忽略上面全部，只走该轨（D9） | 该线正常，直接连线 dormant |
 
@@ -73,9 +73,9 @@ G6 把 vk 定义成「输入端口」：**先拉线，才发声**（`plugin-gui.
 | model | `lib.rs` | `NodeDoc::Keyboard` 两个新字段 + 推导默认；`keyboard_routes_from` 语义收窄为「pin 的显式目标集合」；新增 `midi_chain_head(doc, id)`；`default_graph_doc` 去掉预置 vk 连线（D2） |
 | model | `lib.rs`（validate） | 不需要新增约束（D8）；`midi_external_in` 注释补充「键盘与时间轴同源可共存」 |
 | ui | `lib.rs` | `keyboard_live_routes` 扩成 `(tracks, nodes)` 的四态解析（follow / pin / mute / takeover），保持纯函数 |
-| ui | `keyboard.rs` | `refresh_vk_targets` 走新解析；mute / 目标变更时补 Off；`send_to_vk_targets` 的空路由提示改文案 |
-| ui | `patch_ops.rs` | `connect_keyboard_midi` 与 `connect_midi_source` 去掉 `clear_midi_sources`；`toggle_audition_route`（`Ctrl+L`）语义改为 pin/unpin；新增 `set_keyboard_route` / `set_keyboard_muted`（各一步 undo） |
-| ui | `patch.rs` | follow 的虚线 ghost 绘制；`muted` 节点压暗与徽标；`audition_target` 在节点点击处更新 |
+| ui | `keyboard.rs` | `refresh_vk_targets` 走新解析；mute / 目标变更时补 Off；`set_keyboard_mute`（面板复选框与画布徽标共用，一步 undo）；`send_to_vk_targets` 的空路由提示改文案 |
+| ui | `patch_ops.rs` | `connect_keyboard_midi` 与 `connect_midi_source` 去掉 `clear_midi_sources`；`toggle_audition_route`（`Ctrl+L`）语义改为 pin/unpin；转发 `PatchAction::KeyboardMute` |
+| ui | `patch.rs` | follow 的虚线 ghost 绘制；muted 节点压暗 + 标题带 `M` 徽标（`keyboard_mute_badge` / `PatchAction::KeyboardMute`）；`audition_target` 在节点点击处更新 |
 | ui | `status_bar.rs` | `keys_text` 四态 |
 | engine | `midi_input.rs` | 仅 M4：每端口定容 held 表 + targets 变化/关端口时补 Off（无新 EngineCommand） |
 
@@ -83,7 +83,7 @@ G6 把 vk 定义成「输入端口」：**先拉线，才发声**（`plugin-gui.
 
 - **M1（bug 修复，已交付 2026-12-11）**：D12——两条 connect 路径都不再清外部源；补三条单测（键盘线 + 时间轴线共存不被删；`arp → 合成器` 不会被新连线删掉、且外部源被拒而非静默清链；无 MIDI 输入的目标被拒）；引擎拒绝时文档一并回滚。
 - **M2（纯函数，已交付 2026-12-11）**：`NodeDoc::Keyboard` 加 `follow: Option<bool>` / `muted: bool`（加性、`PROJECT_VERSION` 不变；旧文档 `None` 按 source 推导）；`NodeDoc::follows_selection` / `is_muted`；`GraphDoc::midi_chain_head`（带 visited 集合，非法环不死循环）；`GraphDoc::keyboard_live_routes(node, selection) -> KeyboardLive`（四态：mute → takeover → pin → follow）；`keyboard_routes_from` 收窄为「直接目标」（修掉顺带发现的 §1 第 4 条：arp 收不到音符）。单测 7 条覆盖四态 + 链头 + 环 + 旧文档解析。UI 侧只剩传参（`audition_target` 字段先落位，M3 才写值），行为与 M1 后一致。
-- **M3（UI，已交付 2026-12-11）**：面板 Route 二档 radio + `Mute` 开关（各一步 undo）；`PatchState.audition_target` 在 `point_select` 里由 instrument 点击写入并保持粘住；`GlitcherZApp.vk_audition_target` 是生效值，`HeldNotes` 非空时延后切换；无选区回落 `selected_track` 的 instrument → Track 1；画布虚线 ghost + muted 压暗与标签；状态栏四态；默认工程去掉预置连线（连线 4 → 3）；`Ctrl+L` 文案改为 pin/unpin。
+- **M3（UI，已交付 2026-12-11）**：面板 Route 二档 radio + `Mute` 开关（各一步 undo）；`PatchState.audition_target` 在 `point_select` 里由 instrument 点击写入并保持粘住；`GlitcherZApp.vk_audition_target` 是生效值，`HeldNotes` 非空时延后切换；无选区回落 `selected_track` 的 instrument → Track 1；画布虚线 ghost + muted 压暗 + 标题带 `M` 徽标（与面板复选框同一开关，任何缩放可点）；状态栏四态；默认工程去掉预置连线（连线 4 → 3）；`Ctrl+L` 文案改为 pin/unpin。
 - **M4（device 侧）**：hub held 表 → 开放 `Device` 的 follow / mute，并修掉「拔线未送 Off」。
 
 每阶段 `cargo fmt && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace`（沙箱外）。

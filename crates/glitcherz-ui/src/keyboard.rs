@@ -292,6 +292,38 @@ impl GlitcherZApp {
             .find(|id| matches!(doc.node_by_id(*id), Some(NodeDoc::Keyboard { .. })))
     }
 
+    /// F-064 D5: mute or unmute one keyboard node. One undo step.
+    ///
+    /// The route is kept — only the dispatch is gated — so a temporary silence
+    /// costs no cable surgery. Held notes are released by
+    /// [`Self::refresh_vk_targets`] on the next frame, when the destinations
+    /// drop out of the route. Two entry points share this: the Inspector's
+    /// checkbox and the badge on the node box.
+    pub(crate) fn set_keyboard_mute(&mut self, node: u64, muted: bool) {
+        let unchanged = self
+            .project()
+            .graph
+            .node_by_id(node)
+            .is_none_or(|n| n.is_muted() == muted);
+        if unchanged {
+            return;
+        }
+        let before = self.begin_edit();
+        if let Some(NodeDoc::Keyboard { muted: slot, .. }) =
+            self.project_mut().graph.node_by_id_mut(node)
+        {
+            *slot = muted;
+        }
+        self.commit_edit(
+            if muted {
+                "Mute Keyboard"
+            } else {
+                "Unmute Keyboard"
+            },
+            before,
+        );
+    }
+
     /// Input-source picker for one keyboard node (R3, spec `recording.md`
     /// §3.2): the computer keyboard or a hardware port.
     ///
@@ -357,15 +389,7 @@ impl GlitcherZApp {
                 "Hardware inputs stay manual until the hub can release held notes",
             );
         if mute_box.changed() {
-            let before = self.begin_edit();
-            if let Some(NodeDoc::Keyboard { muted: slot, .. }) =
-                self.project_mut().graph.node_by_id_mut(node)
-            {
-                *slot = muted_now;
-            }
-            self.commit_edit("Mute Keyboard", before);
-            // Held notes are released by `refresh_vk_targets` on the next
-            // frame: the destinations drop out of the route.
+            self.set_keyboard_mute(node, muted_now);
         }
         if let Some(follow) = route_choice {
             let before = self.begin_edit();
