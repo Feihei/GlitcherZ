@@ -42,7 +42,7 @@
 //!   id 1 = master output reserved ([`MASTER_NODE_ID`]), document nodes
 //!   start from 2.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
 pub mod file;
@@ -4969,6 +4969,20 @@ pub enum NodeDoc {
         /// `G3..G5` window around middle C.
         #[serde(default = "default_keyboard_octave")]
         octave: i8,
+        /// F-064 D1/D2: how this node picks its destinations.
+        ///
+        /// `None` means "derive from the source" ([`MidiSource::Computer`]
+        /// follows the patch selection, a hardware device stays manual), which
+        /// is what lets every existing project keep its old behaviour without a
+        /// migration. `Some(false)` pins the node to its cable table even
+        /// without a cable (silent until wired).
+        #[serde(default)]
+        follow: Option<bool>,
+        /// F-064 D5: muted — the node keeps its route but dispatches nothing.
+        /// Orthogonal to [`Self::follow`]: muting must not forget where the
+        /// notes *would* go.
+        #[serde(default)]
+        muted: bool,
     },
     /// MIDI effect: arpeggiator (1 MIDI in, 1 MIDI out, no audio ports;
     /// spec `.agents/spec/midi-nodes.md` §5.1).
@@ -5331,6 +5345,28 @@ impl NodeDoc {
         matches!(self, NodeDoc::Keyboard { .. })
     }
 
+    /// F-064 D1/D2: whether this keyboard follows the patch selection.
+    ///
+    /// `false` for everything that is not a keyboard, so a caller can ask the
+    /// question without matching first. A node with `follow: None` derives the
+    /// answer from its source: the computer keyboard follows (it has no
+    /// physical identity of its own), a bound device does not (it was wired on
+    /// purpose).
+    pub fn follows_selection(&self) -> bool {
+        match self {
+            NodeDoc::Keyboard { follow, source, .. } => {
+                follow.unwrap_or(matches!(source, MidiSource::Computer))
+            }
+            _ => false,
+        }
+    }
+
+    /// F-064 D5: whether this node is muted. `false` for everything that is
+    /// not a keyboard.
+    pub fn is_muted(&self) -> bool {
+        matches!(self, NodeDoc::Keyboard { muted: true, .. })
+    }
+
     /// Whether this node has a MIDI output port (virtual keyboard or a MIDI
     /// effect — spec `midi-nodes.md` §3).
     pub fn has_midi_out(&self) -> bool {
@@ -5684,6 +5720,32 @@ pub struct LayoutDoc {
     pub timeline_in: Option<[f32; 2]>,
 }
 
+/// Where one keyboard node's live notes go (F-064): the result of
+/// [`GraphDoc::keyboard_live_routes`].
+///
+/// Empty `tracks` **and** empty `nodes` means the source is silent — that is
+/// the only "no route" state, and it is a value, not an error (an unwired
+/// keyboard is a normal thing to have in a patch).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct KeyboardLive {
+    /// Tracks armed by a recording-input cable (takeover, R6 D31/D33).
+    pub tracks: Vec<usize>,
+    /// Nodes that receive the note events: the pin targets, or the single
+    /// chain head of the audition target.
+    pub nodes: Vec<u64>,
+    /// The cable table decided (`true`), or the selection did (`false`).
+    pub pinned: bool,
+    /// The node is muted: its route is remembered but nothing is dispatched.
+    pub muted: bool,
+}
+
+impl KeyboardLive {
+    /// Whether this route dispatches anything at all.
+    pub fn is_silent(&self) -> bool {
+        self.tracks.is_empty() && self.nodes.is_empty()
+    }
+}
+
 impl GraphDoc {
     /// Next available node_id in the document (max + 1, at least 2).
     pub fn next_node_id(&self) -> u64 {
@@ -5746,45 +5808,134 @@ impl GraphDoc {
             .map(NodeDoc::node_id)
     }
 
-    /// All instruments cabled from one keyboard node, in document order
-    /// (spec `plugin-gui.md` §8).
+    /// The nodes a keyboard node's MIDI out cables reach **directly**, in
+    /// document order (F-064 D4).
     ///
-    /// The node's MIDI out cables (`Keyboard → node`, G6 cable rule) are
-    /// walked breadth-first and **every** instrument reached is returned, so
-    /// one source drives all of its cabled instruments at once: a MIDI source
-    /// is one out jack that any number of cables may leave (multi-out /
-    /// single-in, the same rule the timeline's track outlets follow), which
-    /// makes synth layering need no mixer gymnastics. The fan-out cap lives at
-    /// the dispatch edge (`MAX_MIDI_FANOUT`), not in the document — a loaded
-    /// file with extra cables still resolves.
+    /// This is the "pin" set: a MIDI source is one out jack that any number of
+    /// cables may leave (multi-out / single-in, the same rule the timeline's
+    /// track outlets follow), so one source drives all of its cabled targets at
+    /// once. The fan-out cap lives at the dispatch edge (`MAX_MIDI_FANOUT`),
+    /// not in the document — a loaded file with extra cables still resolves.
     ///
-    /// Non-instrument endpoints (an effect fed by a MIDI cable, which the UI
-    /// never creates) are traversed but never returned — no MIDI pass-through.
-    /// Empty = nothing is cabled (the source is silent: there is **no**
-    /// track fallback).
+    /// The walk stops at the first node it reaches: a cable into a MIDI effect
+    /// (`Arpeggiator` / `Portamento`) dispatches **to the effect**, which then
+    /// drives its own downstream through the engine's event bus. The old
+    /// breadth-first version returned the instruments *behind* an effect and
+    /// skipped the effect itself — the arpeggiator never received a note at
+    /// all while its downstream synth was played raw.
+    ///
+    /// Empty = nothing is cabled (with no selection fallback the source is
+    /// silent: note routing has no track fallback).
     pub fn keyboard_routes_from(&self, keyboard: u64) -> Vec<u64> {
         if !self.node_by_id(keyboard).is_some_and(NodeDoc::is_keyboard) {
             return Vec::new();
         }
-        let mut reached: BTreeSet<u64> = BTreeSet::from([keyboard]);
-        let mut queue: VecDeque<u64> = VecDeque::from([keyboard]);
-        while let Some(id) = queue.pop_front() {
-            for cable in &self.cables {
-                if cable.kind != CableKind::Midi || cable.from != PortRef::Node(id) {
-                    continue;
-                }
-                if let PortRef::Node(to) = cable.to
-                    && reached.insert(to)
-                {
-                    queue.push_back(to);
-                }
+        let mut cabled: BTreeSet<u64> = Default::default();
+        for cable in &self.cables {
+            if cable.kind != CableKind::Midi || cable.from != PortRef::Node(keyboard) {
+                continue;
+            }
+            if let PortRef::Node(to) = cable.to {
+                cabled.insert(to);
             }
         }
+        // Node order (not cable order) keeps the dispatch list deterministic
+        // and readable in patch terms, exactly like the previous BFS.
         self.nodes
             .iter()
-            .filter(|n| matches!(n, NodeDoc::Instrument { .. }) && reached.contains(&n.node_id()))
+            .filter(|n| cabled.contains(&n.node_id()) && n.has_midi_in())
             .map(NodeDoc::node_id)
             .collect()
+    }
+
+    /// The head of the MIDI chain that feeds `target` (F-064 D7).
+    ///
+    /// Walking **up** the `Node → Node` MIDI cables skips `Arpeggiator` /
+    /// `Portamento` wherever they sit upstream, so a note aimed at a synth
+    /// enters the chain where it was wired to enter — otherwise the audition
+    /// would bypass the arpeggiator and read as "the arp is broken".
+    ///
+    /// A node with no MIDI-effect feeder is its own head, so this is the
+    /// identity for a plain instrument. `validate` rejects event cycles, but a
+    /// hand-edited file may still contain one; the walk therefore keeps a
+    /// visited set and stops instead of looping.
+    pub fn midi_chain_head(&self, target: u64) -> u64 {
+        let mut head = target;
+        let mut seen: BTreeSet<u64> = BTreeSet::from([target]);
+        while let Some(fx) = self.midi_effect_feeding(head) {
+            if !seen.insert(fx) {
+                break; // defensive: a cycle in a loaded document
+            }
+            head = fx;
+        }
+        head
+    }
+
+    /// Where one keyboard node's notes go right now (F-064 D3–D9): the pure
+    /// resolution every consumer shares (`refresh_vk_targets`, the hardware
+    /// MIDI bindings, the input panel and the status bar).
+    ///
+    /// The four rules, first match wins:
+    ///
+    /// 1. **muted** — nothing is dispatched, and the route is not forgotten
+    ///    (unmute restores it without touching the selection);
+    /// 2. **takeover** — a cable into a MIDI recording input sends the notes
+    ///    into that track, so playing and recording share one path; the direct
+    ///    cables and the selection are dormant;
+    /// 3. **pin** — any MIDI out cable means the cable table decides, and the
+    ///    selection is ignored (layering stays a deliberate act);
+    /// 4. **follow** — no cable: the chain head of `selection` is played, if
+    ///    the node follows the selection at all and a selection exists.
+    ///
+    /// `selection` is the patch's audition target (a UI fact), passed in so
+    /// this stays a pure function.
+    pub fn keyboard_live_routes(&self, node: u64, selection: Option<u64>) -> KeyboardLive {
+        let Some(keyboard) = self.node_by_id(node) else {
+            return KeyboardLive::default();
+        };
+        if !keyboard.is_keyboard() {
+            return KeyboardLive::default();
+        }
+        if keyboard.is_muted() {
+            return KeyboardLive {
+                muted: true,
+                ..KeyboardLive::default()
+            };
+        }
+        let tracks: Vec<usize> = self
+            .node_track_inputs(node)
+            .into_iter()
+            .filter_map(|(kind, track)| (kind == TrackKind::Midi).then_some(track))
+            .collect();
+        if !tracks.is_empty() {
+            return KeyboardLive {
+                tracks,
+                ..KeyboardLive::default()
+            };
+        }
+        let pinned = self.keyboard_routes_from(node);
+        if !pinned.is_empty() {
+            return KeyboardLive {
+                nodes: pinned,
+                pinned: true,
+                ..KeyboardLive::default()
+            };
+        }
+        let Some(selection) = selection else {
+            return KeyboardLive::default();
+        };
+        let head = self.midi_chain_head(selection);
+        if !self.node_by_id(head).is_some_and(NodeDoc::has_midi_in) {
+            return KeyboardLive::default();
+        }
+        if !keyboard.follows_selection() {
+            // A manual node with no cable is silent, not "plays the selection".
+            return KeyboardLive::default();
+        }
+        KeyboardLive {
+            nodes: vec![head],
+            ..KeyboardLive::default()
+        }
     }
 
     /// Adds one `keyboard → node` MIDI cable (F-064 D12), **without clearing
@@ -6670,6 +6821,8 @@ pub fn default_graph_doc(midi_track_count: usize, audio_track_count: usize) -> G
             source: MidiSource::Computer,
             transpose: 0,
             octave: DEFAULT_KEYBOARD_OCTAVE,
+            follow: None,
+            muted: false,
         });
         cables.push(CableDoc::keyboard_midi(keyboard_id, voice_id));
     }
@@ -11176,6 +11329,8 @@ mod tests {
 
                     transpose: 0,
                     octave: DEFAULT_KEYBOARD_OCTAVE,
+                    follow: None,
+                    muted: false,
                 },
             ],
             cables: Vec::new(),
@@ -11200,6 +11355,8 @@ mod tests {
 
             transpose: 0,
             octave: DEFAULT_KEYBOARD_OCTAVE,
+            follow: None,
+            muted: false,
         })
         .expect("serialization failed");
         assert!(text.contains("keyboard"), "tag missing: {text}");
@@ -11214,6 +11371,8 @@ mod tests {
 
                 transpose: 0,
                 octave: DEFAULT_KEYBOARD_OCTAVE,
+                follow: None,
+                muted: false,
             }
         );
     }
@@ -11228,6 +11387,8 @@ mod tests {
             source: MidiSource::Computer,
             transpose: 0,
             octave: 6,
+            follow: None,
+            muted: false,
         })
         .expect("serialization failed");
         let back: NodeDoc = ron::from_str(&text).expect("deserialization failed");
@@ -11239,6 +11400,8 @@ mod tests {
                 source: MidiSource::Computer,
                 transpose: 0,
                 octave: 6,
+                follow: None,
+                muted: false,
             }
         );
 
@@ -11253,6 +11416,8 @@ mod tests {
                 source: MidiSource::Computer,
                 transpose: 0,
                 octave: DEFAULT_KEYBOARD_OCTAVE,
+                follow: None,
+                muted: false,
             }
         );
     }
@@ -11269,6 +11434,8 @@ mod tests {
 
             transpose: 0,
             octave: DEFAULT_KEYBOARD_OCTAVE,
+            follow: None,
+            muted: false,
         });
         assert_eq!(doc.computer_keyboard(), Some(6));
 
@@ -11356,6 +11523,8 @@ mod tests {
 
             transpose: 0,
             octave: DEFAULT_KEYBOARD_OCTAVE,
+            follow: None,
+            muted: false,
         });
         let err = doc
             .validate(2, 0)
@@ -11371,12 +11540,14 @@ mod tests {
 
             transpose: 0,
             octave: DEFAULT_KEYBOARD_OCTAVE,
+            follow: None,
+            muted: false,
         });
         assert!(doc.validate(2, 0).is_ok());
     }
 
     #[test]
-    fn keyboard_routes_ignore_non_instrument_endpoints() {
+    fn keyboard_routes_ignore_audio_only_endpoints() {
         let mut doc = vk_doc();
         doc.nodes.push(NodeDoc::Effect {
             node_id: 8,
@@ -11385,11 +11556,168 @@ mod tests {
             params: EffectParams::default(),
             delay: None,
         });
+        // F-064 D4: the walk stops at the **direct** target. An effect has no
+        // MIDI input, so the cable reaches nothing — MIDI never leaks into the
+        // audio path just because a node exists downstream of the instrument.
         doc.cables.push(CableDoc::keyboard_midi(6, 8));
         assert!(
             doc.keyboard_routes_from(6).is_empty(),
-            "MIDI never passes through an effect to an instrument"
+            "an audio effect has no MIDI in, so it is not a destination"
         );
+    }
+
+    // ---- F-064: live keyboard route resolution ----
+
+    /// Sets the two routing flags on one keyboard node.
+    fn set_routing(doc: &mut GraphDoc, node: u64, follow: Option<bool>, muted: bool) {
+        let Some(NodeDoc::Keyboard {
+            follow: f,
+            muted: m,
+            ..
+        }) = doc.nodes.iter_mut().find(|n| n.node_id() == node)
+        else {
+            panic!("node {node} is not a keyboard");
+        };
+        *f = follow;
+        *m = muted;
+    }
+
+    /// A keyboard node wired into a MIDI track's recording input (R6 D22).
+    fn take_in(from: u64, track: usize) -> CableDoc {
+        CableDoc {
+            kind: CableKind::Midi,
+            from: PortRef::Node(from),
+            to: PortRef::TrackIn {
+                kind: TrackKind::Midi,
+                track,
+            },
+            param: AutoParam::default(),
+            in_port: 0,
+            map: None,
+        }
+    }
+
+    /// F-064 D6/D7: follow mode plays the **selection**, and if that synth is
+    /// fed by a MIDI effect the notes enter at the chain head — otherwise the
+    /// arpeggiator is bypassed and reads as broken.
+    #[test]
+    fn follow_mode_plays_the_chain_head_of_the_selection() {
+        let mut doc = vk_doc();
+        doc.nodes.push(arp_node(8));
+        doc.cables.push(node_midi(8, 4)); // arp → synth 4
+
+        let live = doc.keyboard_live_routes(6, Some(2));
+        assert_eq!(live.nodes, vec![2], "a plain synth is its own head");
+        assert!(!live.pinned);
+        assert!(!live.muted);
+        assert!(live.tracks.is_empty());
+
+        let live = doc.keyboard_live_routes(6, Some(4));
+        assert_eq!(
+            live.nodes,
+            vec![8],
+            "the arp receives the notes, not the synth"
+        );
+        assert_eq!(doc.midi_chain_head(4), 8);
+        assert_eq!(doc.midi_chain_head(2), 2, "no feeder, the node is its head");
+    }
+
+    /// F-064 D1/D2: a manual node with no cable is silent — it does not fall
+    /// back to the selection just because one exists.
+    #[test]
+    fn a_manual_keyboard_without_a_cable_stays_silent() {
+        let mut doc = vk_doc();
+        set_routing(&mut doc, 6, Some(false), false);
+        assert!(doc.keyboard_live_routes(6, Some(2)).is_silent());
+
+        // A bound device derives `manual` from its source, no flag needed.
+        if let Some(NodeDoc::Keyboard { source, .. }) =
+            doc.nodes.iter_mut().find(|n| n.node_id() == 6)
+        {
+            *source = MidiSource::Device("KeyStep".to_string());
+        }
+        assert!(doc.keyboard_live_routes(6, Some(2)).is_silent());
+        assert!(!doc.node_by_id(6).expect("node").follows_selection());
+
+        // ... and an explicit flag overrides the source.
+        set_routing(&mut doc, 6, Some(true), false);
+        assert_eq!(doc.keyboard_live_routes(6, Some(2)).nodes, vec![2]);
+    }
+
+    /// F-064 D4: any cable pins the node. The selection is ignored, so
+    /// layering stays a deliberate act instead of a side effect of clicking.
+    #[test]
+    fn a_cable_pins_the_target_and_ignores_the_selection() {
+        let mut doc = vk_doc();
+        doc.cables.push(CableDoc::keyboard_midi(6, 2));
+        let live = doc.keyboard_live_routes(6, Some(4));
+        assert_eq!(live.nodes, vec![2]);
+        assert!(live.pinned, "the status bar says pinned, not selection");
+    }
+
+    /// F-064 D5: mute silences without forgetting — the cable survives, and
+    /// the recording takeover is gated too (otherwise a muted input would
+    /// still write a take).
+    #[test]
+    fn mute_keeps_the_route_but_dispatches_nothing() {
+        let mut doc = vk_doc();
+        doc.cables.push(CableDoc::keyboard_midi(6, 2));
+        set_routing(&mut doc, 6, None, true);
+
+        let live = doc.keyboard_live_routes(6, Some(4));
+        assert!(live.is_silent());
+        assert!(live.muted);
+        assert_eq!(doc.keyboard_routes_from(6), vec![2], "route remembered");
+
+        doc.cables.push(take_in(6, 0));
+        let live = doc.keyboard_live_routes(6, Some(4));
+        assert!(live.is_silent() && live.muted);
+    }
+
+    /// F-064 D9: a recording input takes over — playing and recording share
+    /// one path, so the cables and the selection are dormant, not additive.
+    #[test]
+    fn a_recording_input_takes_over_the_keyboard() {
+        let mut doc = vk_doc();
+        doc.cables.push(CableDoc::keyboard_midi(6, 2));
+        doc.cables.push(take_in(6, 1));
+
+        let live = doc.keyboard_live_routes(6, Some(4));
+        assert_eq!(live.tracks, vec![1]);
+        assert!(live.nodes.is_empty(), "direct cables go dormant");
+        assert!(!live.pinned);
+    }
+
+    /// `validate` rejects event cycles, but a hand-edited file may carry one:
+    /// the upstream walk must stop instead of hanging the UI thread.
+    #[test]
+    fn the_chain_head_walk_terminates_on_a_cycle() {
+        let mut doc = vk_doc();
+        doc.nodes.push(arp_node(8));
+        doc.nodes.push(arp_node(9));
+        doc.cables.push(node_midi(8, 9));
+        doc.cables.push(node_midi(9, 8));
+
+        let head = doc.midi_chain_head(9);
+        assert!(head == 8 || head == 9, "cycle stopped at {head}");
+    }
+
+    /// F-064 D2: `follow` is derived from the source when absent, which is
+    /// what keeps every existing project behaving exactly as before.
+    #[test]
+    fn a_document_without_the_new_flags_still_parses() {
+        let text = r#"(type:"keyboard",node_id:6,track:0,source:computer,transpose:0,octave:4)"#;
+        let node: NodeDoc = ron::from_str(text).expect("old shape parses");
+        assert!(
+            node.follows_selection(),
+            "computer keyboard follows by default"
+        );
+        assert!(!node.is_muted());
+
+        let text =
+            r#"(type:"keyboard",node_id:6,track:0,source:device("KeyStep"),transpose:0,octave:4)"#;
+        let node: NodeDoc = ron::from_str(text).expect("device shape parses");
+        assert!(!node.follows_selection(), "a bound device stays manual");
     }
 
     #[test]

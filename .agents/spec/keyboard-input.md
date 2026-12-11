@@ -1,7 +1,7 @@
 # 键盘输入节点路由（Keyboard Input Routing）
 
 > ID: F-064 · 域: PATCH / UI
-> 状态：草稿（2026-12-11 立项，未实现）
+> 状态：实施中（2026-12-11 立项；M1 / M2 已交付，M3 / M4 待做）
 > 关联：`plugin-gui.md` §8（G6 原文；路由决策已整体迁出，那里只留节点本体与指针）、`midi-nodes.md`（D1 端口身份、D10 投递路径、§7 单源校验）、`recording.md`（R6 D31/D33 录音接管）、`node-graph.md`（D3 连线三类型）
 
 ## 1. 问题
@@ -11,6 +11,7 @@ G6 把 vk 定义成「输入端口」：**先拉线，才发声**（`plugin-gui.
 1. **试听前必须先接线**。`Ctrl+L` 只是补丁式的快捷键（`patch_ops.rs:2396`），多数时候用户只想「点一下这台合成器，弹两下听听」。
 2. **拖线会顶掉时间轴 MIDI 连线**。`connect_keyboard_midi`（`patch_ops.rs:2273`）先调 `clear_midi_sources`（`:2094`）清掉目标的所有 MIDI 入射，而 `toggle_audition_route` 直接 push 连线不清——同一个动作两种语义。这次清空本身也是多余的：键盘连线是**文档态外部源**、不进引擎图（`engine_sync.rs:95` 只用 `NoteAtNode`），与时间轴 `MidiTrack` 连线在 RT 图里互不冲突；`GraphDoc::validate` 的 `midi_external_in` 不设上限，注释也明确写着 "Timeline + keyboard together stay legal"。更糟的是清空会把 `arp → 合成器` 一起删掉（同属 `Midi→Node`），把琶音链打断。
 3. **扇出是隐式的、且与选中无关**。一个输出口可拉多条线，叠音因此可行，但「我现在到底在弹哪台」既不来自选中也不来自焦点，弹出声要先把 patch 读一遍。
+4. **pin 路径绕过 MIDI 效果器**。`keyboard_routes_from` 原来是 BFS 后**只返回 `Instrument`**，所以 `vk → arp → 合成器` 这种连线里 arp 一个音符都收不到，音符直奔合成器——看起来就是「琶音器坏了」。M2 改成「走到直接目标就停」。
 
 ## 2. 目标与非目标
 
@@ -81,7 +82,7 @@ G6 把 vk 定义成「输入端口」：**先拉线，才发声**（`plugin-gui.
 ## 7. 里程碑
 
 - **M1（bug 修复，已交付 2026-12-11）**：D12——两条 connect 路径都不再清外部源；补三条单测（键盘线 + 时间轴线共存不被删；`arp → 合成器` 不会被新连线删掉、且外部源被拒而非静默清链；无 MIDI 输入的目标被拒）；引擎拒绝时文档一并回滚。
-- **M2（纯函数）**：`midi_chain_head` + `keyboard_live_routes` 四态化，model / ui 单测覆盖「无连线 / 单连线 / 多连线 / muted / 接管 / 经 arp 上溯 / 环路拒绝」。
+- **M2（纯函数，已交付 2026-12-11）**：`NodeDoc::Keyboard` 加 `follow: Option<bool>` / `muted: bool`（加性、`PROJECT_VERSION` 不变；旧文档 `None` 按 source 推导）；`NodeDoc::follows_selection` / `is_muted`；`GraphDoc::midi_chain_head`（带 visited 集合，非法环不死循环）；`GraphDoc::keyboard_live_routes(node, selection) -> KeyboardLive`（四态：mute → takeover → pin → follow）；`keyboard_routes_from` 收窄为「直接目标」（修掉顺带发现的 §1 第 4 条：arp 收不到音符）。单测 7 条覆盖四态 + 链头 + 环 + 旧文档解析。UI 侧只剩传参（`audition_target` 字段先落位，M3 才写值），行为与 M1 后一致。
 - **M3（UI）**：`follow` / `muted` 字段 + 面板 radio & 开关 + `audition_target` + 目标变更挂起（松开全部键再生效）+ 虚线 ghost + 状态栏。
 - **M4（device 侧）**：hub held 表 → 开放 `Device` 的 follow / mute，并修掉「拔线未送 Off」。
 

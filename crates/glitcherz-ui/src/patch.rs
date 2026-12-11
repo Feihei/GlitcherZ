@@ -7277,6 +7277,8 @@ mod tests {
                     source: MidiSource::Computer,
                     transpose: 0,
                     octave: DEFAULT_KEYBOARD_OCTAVE,
+                    follow: None,
+                    muted: false,
                 },
             ],
             cables: vec![CableDoc::keyboard_midi(6, 2)],
@@ -7986,6 +7988,8 @@ mod tests {
             source: MidiSource::Device("KeyStep".to_string()),
             transpose: 0,
             octave: DEFAULT_KEYBOARD_OCTAVE,
+            follow: None,
+            muted: false,
         });
         let auto_options = |_: u64| -> Vec<(String, AutoParam)> { Vec::new() };
         let plugin_inline = |_: u64| -> Vec<InlinePluginControl> { Vec::new() };

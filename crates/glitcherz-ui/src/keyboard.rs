@@ -215,12 +215,15 @@ impl GlitcherZApp {
     /// that were actually sent (post-transpose), not the physical keys — a
     /// transposed note-on needs a transposed note-off or the voice sticks.
     pub(crate) fn refresh_vk_targets(&mut self) {
-        let (tracks, targets) = {
+        let selection = self.audition_target;
+        let live = {
             let doc = &self.project().graph;
-            match doc.computer_keyboard() {
-                Some(vk) => keyboard_live_routes(doc, vk),
-                None => (Vec::new(), Vec::new()),
-            }
+            doc.computer_keyboard()
+                .map(|vk| doc.keyboard_live_routes(vk, selection))
+        };
+        let (tracks, targets) = match live {
+            Some(live) => (live.tracks, live.nodes),
+            None => (Vec::new(), Vec::new()),
         };
         if targets == self.vk_targets && tracks == self.vk_track_targets {
             return;
@@ -286,8 +289,12 @@ impl GlitcherZApp {
         };
 
         // Where the node's commands land, so the panel can say whether playing
-        // will be audible at all (R6: track takeover wins over direct cables).
-        let (track_routes, node_routes) = keyboard_live_routes(&self.project().graph, node);
+        // will be audible at all (F-064: mute / takeover / pin / follow).
+        let live = self
+            .project()
+            .graph
+            .keyboard_live_routes(node, self.audition_target);
+        let (track_routes, node_routes) = (live.tracks, live.nodes);
 
         let mut choice: Option<MidiSource> = None;
         let computer_selected = matches!(current, MidiSource::Computer);
@@ -513,6 +520,7 @@ impl GlitcherZApp {
     /// while the cable exists, so idle playing, recording and playback all use
     /// the same path.
     pub(crate) fn sync_midi_bindings(&mut self) {
+        let selection = self.audition_target;
         let bindings = {
             let doc = &self.project().graph;
             let mut out: Vec<(String, Vec<MidiTarget>)> = Vec::new();
@@ -525,13 +533,14 @@ impl GlitcherZApp {
                 else {
                     continue;
                 };
-                let (tracks, nodes) = keyboard_live_routes(doc, *node_id);
-                let mut targets: Vec<MidiTarget> = nodes
+                let live = doc.keyboard_live_routes(*node_id, selection);
+                let mut targets: Vec<MidiTarget> = live
+                    .nodes
                     .into_iter()
                     .filter_map(|doc_id| self.node_map.get(&doc_id).copied())
                     .map(MidiTarget::Node)
                     .collect();
-                targets.extend(tracks.into_iter().map(MidiTarget::Track));
+                targets.extend(live.tracks.into_iter().map(MidiTarget::Track));
                 out.push((port.clone(), targets));
             }
             out

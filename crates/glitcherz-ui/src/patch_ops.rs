@@ -496,8 +496,8 @@ impl GlitcherZApp {
 
     /// I1: auditions one key on a virtual keyboard node.
     ///
-    /// Resolves **this** node's routes (track input first, else the directly
-    /// cabled instrument — the same helper the computer keyboard uses) and
+    /// Resolves **this** node's routes through the same pure resolution the
+    /// computer keyboard uses (F-064: mute / takeover / pin / follow) and
     /// applies the node's transpose. A preview: no document edit, no undo.
     pub(crate) fn send_keyboard_node_note(&mut self, node: u64, note: u8, on: bool) {
         let transpose = match self
@@ -521,14 +521,14 @@ impl GlitcherZApp {
         } else {
             NoteEvent::Off { note }
         };
-        let (tracks, targets) = {
-            let doc = &self.project().graph;
-            keyboard_live_routes(doc, node)
-        };
-        for track in tracks {
+        let live = self
+            .project()
+            .graph
+            .keyboard_live_routes(node, self.audition_target);
+        for track in live.tracks {
             self.engine.send(EngineCommand::Note { track, event });
         }
-        for target in targets {
+        for target in live.nodes {
             self.send_note_event_at(target, event);
         }
     }
@@ -1810,6 +1810,8 @@ impl GlitcherZApp {
                 source: MidiSource::Computer,
                 transpose: 0,
                 octave: DEFAULT_KEYBOARD_OCTAVE,
+                follow: None,
+                muted: false,
             },
             patch::NodeSource::KeyboardDevice(port) => NodeDoc::Keyboard {
                 node_id,
@@ -1817,6 +1819,8 @@ impl GlitcherZApp {
                 source: MidiSource::Device(port),
                 transpose: 0,
                 octave: DEFAULT_KEYBOARD_OCTAVE,
+                follow: None,
+                muted: false,
             },
             // R4: a live input node (no owning track: recording ownership is
             // the `Timeline In` cable).

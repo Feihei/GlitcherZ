@@ -452,26 +452,6 @@ fn event_dest_of(param: &AutoParam, graph: &GraphDoc, target: &PortRef) -> AutoD
 /// New documents carry it explicitly on the cable (written whenever the UI
 /// routes it); a cable from an older file derives it from the target, which is
 /// exactly what the v8 → v9 migration would have written.
-/// Live destinations of one keyboard node (R6 D31/D33): `(tracks, nodes)`.
-///
-/// A node wired into one or more MIDI **recording inputs** dispatches into
-/// those tracks — the track outlet then reaches the instruments, so listening
-/// and recording share one path — and its direct instrument cables are
-/// dormant. Without a recording-input cable the direct cable list is used.
-fn keyboard_live_routes(doc: &GraphDoc, node: u64) -> (Vec<usize>, Vec<u64>) {
-    let tracks: Vec<usize> = doc
-        .node_track_inputs(node)
-        .into_iter()
-        .filter_map(|(kind, track)| (kind == TrackKind::Midi).then_some(track))
-        .collect();
-    let nodes = if tracks.is_empty() {
-        doc.keyboard_routes_from(node)
-    } else {
-        Vec::new()
-    };
-    (tracks, nodes)
-}
-
 /// I1: shifts a MIDI note by `semitones`, refusing values outside 0..=127
 /// (a transposed key at the edge of the range stays silent rather than
 /// wrapping around).
@@ -1847,20 +1827,24 @@ pub struct GlitcherZApp {
     /// when the patch has **no** keyboard node. A bound node owns the
     /// register (its `octave` field), and `Z` / `X` move that one.
     octave_base: u8,
-    /// Live keyboard destinations (G6, spec `plugin-gui.md` §8): every
-    /// instrument reachable from the **computer-keyboard input node's** cables,
-    /// in document order. Empty = the input is unbound or unconnected, and the
-    /// keyboard is silent — there is no track fallback. Recomputed once per
-    /// frame from the document (not from the patch selection).
+    /// Live keyboard destinations (F-064): every node the
+    /// **computer-keyboard input node** currently feeds, in document order.
+    /// Empty = the input is silent (unbound, unconnected and not following the
+    /// selection, or muted). Recomputed once per frame from the document plus
+    /// [`Self::audition_target`].
     ///
-    /// One node may cable several instruments (one out jack, many cables, the
-    /// MIDI multi-out / single-in rule), so a key press reaches all of them —
-    /// cheap synth layering without a mixer.
+    /// One node may cable several targets (one out jack, many cables, the MIDI
+    /// multi-out / single-in rule), so a key press reaches all of them — cheap
+    /// synth layering without a mixer.
     vk_targets: Vec<u64>,
     /// Timeline recording tracks the computer-keyboard node feeds (R6 D33):
     /// when the node has a cable into a track's recording input, those tracks
-    /// are its destinations and the direct instrument cables go dormant.
+    /// are its destinations and every other route goes dormant.
     vk_track_targets: Vec<usize>,
+    /// F-064 D6: the synth the patch selection last pointed at — the implicit
+    /// destination of a `follow` keyboard node. UI state, never persisted and
+    /// never an undo step (the route is a monitor path, not a cable).
+    audition_target: Option<u64>,
     /// Hardware MIDI input (R3, spec `recording.md` §3.2): open ports and the
     /// routing snapshots their callbacks read. Control-side only — the
     /// callbacks push into the command queue directly, never through the UI.
@@ -2313,6 +2297,7 @@ impl GlitcherZApp {
             octave_base: 60,
             vk_targets: Vec::new(),
             vk_track_targets: Vec::new(),
+            audition_target: None,
             midi_hub: glitcherz_engine::MidiInputHub::new(),
             midi_ports: Vec::new(),
             midi_bindings: Vec::new(),
@@ -3439,6 +3424,8 @@ mod panel_target_tests {
             source: glitcherz_model::MidiSource::default(),
             transpose: 0,
             octave: DEFAULT_KEYBOARD_OCTAVE,
+            follow: None,
+            muted: false,
         });
         let doc = &project.graph;
         assert_eq!(resolve_panel_target(doc, &[keyboard], true, 0), None);
