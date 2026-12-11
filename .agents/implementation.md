@@ -2133,6 +2133,7 @@ plan.md 此后只保留未完成项与活跃系列；下列系列的实施记录
 - **测试改写**：`fit_window` 断言 follow 复位、`note_add` 断言 refs 不变而 length 增长、`clamped_move` 只夹 tick 0 与音高、模态缩放不再受窗口限制、`notes_paste` 追加并回索引、`a_trimmed_window_does_not_follow_a_write`；`roll_state_machine` 两条旧"撞墙"测试改判「越界写入落在指针处」。
 - **门禁**：`cargo fmt` / `cargo clippy --workspace --all-targets -D warnings` 干净；`cargo test --workspace` 全绿（model 226 / command 366 / ui 42 等）。
 - **键盘 F 接线（2026-12-10 补）**：`clip.fit_window` 此前只有命令层（MCP / CLI 可达），时间轴从未绑定 F——用户实测「按 F 没反应」。补 `TimelineAction::FitClips { clips }`（时间轴键盘分发，与 T/G/S/K 同款焦点闸）→ `timeline_fit_clips_batch`：逐 clip 走 `execute_merged("clip.fit_window", …)`，整批共享一个 merge key（模块级 `FIT_BATCH` 计数器，每按一次 F 换一批），一次 Ctrl+Z 恢复全部窗口；Curve / Audio 无 fit 命令，跳过并在状态栏说明。`docs/shortcuts.md` 时间轴键盘表补 F 行；新测试 `timeline_fit.rs` 断言选区上报与焦点闸。
+- **陈旧 follow 自愈 + cap 不回收（2026-12-11 补，D3 / D12）**：用户实测「新建空 clip 后画音符不扩展，按 F 之后才跟随」。命令层单独跑是长的，真正的死结是 `window_follow == false` 却**没有任何内容被裁**（拖边回弹到原尺寸、被 cap 取消的 resize、导入 clip）：这时 FLAG 无物可裁，属于陈旧状态，而 `grow_*` 一律早退。现在 `Session::execute` 在跑命令前记下 `window_covers_content`（`source_offset <= 0 && span >= length_ticks`），`grow_midi_data_to_notes` 收到这个布尔：陈旧标志 → 重开 follow 并长大；真被裁（窗口短于内容）→ 照旧保持尺寸 + D11 提示。顺带修 D12：cap 计算改成 `min(cap.max(span), 需求)`，显式 `F` 造成的刻意重叠不会被下一次深层写入缩回邻居左缘（原先 `min(cap)` 会）。测试：`a_stale_follow_is_rearmed_when_the_window_covers_the_content`、`a_real_trim_keeps_its_window_when_a_note_lands_past_it`、`an_explicit_overlap_survives_the_next_implicit_write`。
 
 #### 任意轨道 / 通道删除（F-063，2026-12-10 交付）
 

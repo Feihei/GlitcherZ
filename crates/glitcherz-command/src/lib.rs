@@ -572,6 +572,10 @@ impl Session {
         let before = Arc::clone(&self.doc);
         let dirty_before = self.dirty;
         let params = params.clone();
+        // F-061 D3: whether the targeted clip's window already covers all of
+        // its content *before* this write — the follow flag is only meaningful
+        // when it does not (see `grow_midi_data_to_notes`).
+        let covered = id.starts_with("midi.") && self.window_covers_content(&params);
         // `AssertUnwindSafe`: on unwind the document is restored to `before`,
         // so a half-applied edit cannot escape the boundary.
         let attempt =
@@ -583,7 +587,7 @@ impl Session {
                 // `length_ticks` (the window's silent tail). Grow the entry
                 // here — copy-on-write when shared — so the new content plays.
                 if id.starts_with("midi.") {
-                    self.grow_midi_data_to_notes(&params);
+                    self.grow_midi_data_to_notes(&params, covered);
                 }
                 if spec.undoable && !self.history_suspended() && !Arc::ptr_eq(&before, &self.doc) {
                     self.record_history(spec.label, before);
@@ -632,7 +636,7 @@ impl Session {
     ///
     /// Length changes never copy the data (F-061 D6): `length_ticks` is content
     /// metadata every reference shares; only the window is private.
-    fn grow_midi_data_to_notes(&mut self, params: &Value) {
+    fn grow_midi_data_to_notes(&mut self, params: &Value, covered_before: bool) {
         let track = params.get("track").and_then(Value::as_u64).unwrap_or(0) as usize;
         let clip = params.get("clip").and_then(Value::as_u64).unwrap_or(0) as usize;
         // F-041 M10.2: a first write in the leading blank may use a negative
@@ -677,8 +681,15 @@ impl Session {
             data.length_ticks = length;
         }
         // F-061 D3: a window that stopped following (manual trim) keeps its
-        // size — content edits then only touch the data.
-        if !follow {
+        // size — content edits then only touch the data. The one exception is a
+        // window that still covers **all** of the content: nothing is hidden
+        // there, so the flag can only be stale (a drag that snapped back to the
+        // same size, an imported or legacy clip, a resize the neighbour cap
+        // cancelled). Re-arm the follow instead of stranding the new write —
+        // otherwise the first note drawn past the edge stays silent and the
+        // user has to know about `F`.
+        let rearmed = !follow && covered_before;
+        if !follow && !rearmed {
             return;
         }
         // M10.8: the right edge sits at the last note-off rounded up to the
@@ -690,7 +701,9 @@ impl Session {
         if next_span > span
             && let Some(cap) = cap
         {
-            next_span = next_span.min(cap.max(1));
+            // A window already past the cap is an overlap an explicit gesture
+            // asked for (F-061 D2/D4): never let a later write trim it back.
+            next_span = next_span.min(cap.max(span).max(1));
         }
         let span = u32::try_from(next_span.min(i64::from(u32::MAX))).unwrap_or(u32::MAX);
         if let Some(target) = self
@@ -700,7 +713,32 @@ impl Session {
             .and_then(|track| track.clips.get_mut(clip))
         {
             target.span_ticks = span;
+            if rearmed {
+                target.window_follow = true;
+            }
         }
+    }
+
+    /// F-061 D3: does the clip a `midi.*` write targets cover **all** of its
+    /// content — `offset + span >= length_ticks` — before the write lands?
+    ///
+    /// Used to tell an honest manual trim (the flag hides content, keep it)
+    /// from a stale one (nothing hidden, re-arm).
+    fn window_covers_content(&self, params: &Value) -> bool {
+        let track = params.get("track").and_then(Value::as_u64).unwrap_or(0) as usize;
+        let clip = params.get("clip").and_then(Value::as_u64).unwrap_or(0) as usize;
+        let project = self.project();
+        let Some(target) = project
+            .midi_tracks
+            .get(track)
+            .and_then(|track| track.clips.get(clip))
+        else {
+            return false;
+        };
+        let Some(data) = project.midi_data.get(target.data as usize) else {
+            return false;
+        };
+        target.source_offset <= 0 && i64::from(target.span_ticks) >= i64::from(data.length_ticks)
     }
 
     /// F-041 M10.2: a first write inside the leading blank uses negative data
@@ -1246,6 +1284,118 @@ mod journal_tests {
         assert!(
             session.journal().is_empty(),
             "a new document starts a fresh journal"
+        );
+    }
+
+    /// F-061 D3: `window_follow == false` only *means* something when the
+    /// window hides content. A window that still covers everything has no trim
+    /// to respect — the flag is stale (a cancelled drag, an imported clip) and
+    /// an implicit write must re-arm it instead of stranding the new note.
+    #[test]
+    fn a_stale_follow_is_rearmed_when_the_window_covers_the_content() {
+        let mut session = session_with_note();
+        session.project_mut().midi_tracks[0].clips[0].window_follow = false;
+        session
+            .execute(
+                "midi.note_add",
+                &json!({
+                    "track": 0,
+                    "clip": 0,
+                    "note": 70,
+                    "start_ticks": 600,
+                    "length_ticks": 240,
+                }),
+            )
+            .unwrap();
+        let clip = &session.project().midi_tracks[0].clips[0];
+        assert!(clip.window_follow, "the stale flag is re-armed");
+        assert!(
+            clip.span_ticks > 384,
+            "and the window grows over the new note: {}",
+            clip.span_ticks
+        );
+    }
+
+    /// The same write on a clip whose trim *does* hide content (window shorter
+    /// than the entry) is a real trim: the window keeps its size.
+    #[test]
+    fn a_real_trim_keeps_its_window_when_a_note_lands_past_it() {
+        let mut session = session_with_note();
+        {
+            let clip = &mut session.project_mut().midi_tracks[0].clips[0];
+            clip.span_ticks = 192;
+            clip.window_follow = false;
+        }
+        session
+            .execute(
+                "midi.note_add",
+                &json!({
+                    "track": 0,
+                    "clip": 0,
+                    "note": 70,
+                    "start_ticks": 600,
+                    "length_ticks": 240,
+                }),
+            )
+            .unwrap();
+        let clip = &session.project().midi_tracks[0].clips[0];
+        assert_eq!(clip.span_ticks, 192, "the hand trim stands");
+        assert!(!clip.window_follow, "and the flag stays off");
+    }
+
+    /// F-061 D2/D4: an overlap an explicit `clip.fit_window` asked for is not
+    /// trimmed back by the next implicit write — the cap stops *growth*, it
+    /// never shrinks a window that is already past it.
+    #[test]
+    fn an_explicit_overlap_survives_the_next_implicit_write() {
+        let mut session = session_with_note();
+        {
+            let project = session.project_mut();
+            let first = project.midi_tracks[0].clips[0].clone();
+            project.midi_tracks[0].clips.push(MidiClip {
+                start_ticks: 384,
+                ..first
+            });
+        }
+        session
+            .execute(
+                "midi.note_add",
+                &json!({
+                    "track": 0,
+                    "clip": 0,
+                    "note": 70,
+                    "start_ticks": 600,
+                    "length_ticks": 240,
+                }),
+            )
+            .unwrap();
+        assert_eq!(
+            session.project().midi_tracks[0].clips[0].span_ticks,
+            384,
+            "the implicit write stops at the sibling"
+        );
+        session
+            .execute("clip.fit_window", &json!({ "track": 0, "clip": 0 }))
+            .unwrap();
+        let overlapped = session.project().midi_tracks[0].clips[0].span_ticks;
+        assert_eq!(overlapped, 3840, "fit reaches past the sibling");
+
+        session
+            .execute(
+                "midi.note_add",
+                &json!({
+                    "track": 0,
+                    "clip": 0,
+                    "note": 71,
+                    "start_ticks": 5000,
+                    "length_ticks": 240,
+                }),
+            )
+            .unwrap();
+        assert_eq!(
+            session.project().midi_tracks[0].clips[0].span_ticks,
+            overlapped,
+            "a later write must not pull the window back to the neighbour"
         );
     }
 }
