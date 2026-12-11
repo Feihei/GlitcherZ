@@ -41,6 +41,7 @@
 - [x] **Patch 内联选项按钮（F-054，2026-11-29 交付）**：patch 视图 inline 行的 enum 槽渲染为横向按钮排（mode 三按钮）、bool 槽渲染为 Off/On 按钮，`stereo_link` / `sidechain` 补 inline flag 上节点；点击走既有 `SetInlineParam` 路径（undo 与 Inspector 自动一致）——见 `spec/inline-option-buttons.md`。
 - [ ] **egui 0.38 升级（V1 已交付 2026-12-10；V2 = F-062 进行中）**：0.37 → 0.38 的 API 破坏面在本仓库约等于零（`ColorImage` / `compact_menu_style` 全仓未用；`CollapsingHeader` 改收 atoms，`&str`/`String` 由 `IntoAtoms` 覆盖；feature 名一个没变；MSRV 仍是 1.95），工作量集中在**视觉回归**——`Grid` 默认带 `cell_margin` 内边距与斑马纹（16 处）、单行 `TextEdit` 默认垂直居中。真正值钱的是 `egui::EmbeddedView`：它把「原生视图占位 → 裁剪后的可见矩形 → 不可见即隐藏」变成 egui 的契约，正对 `plugin_window.rs` 那套手写 Win32 容器，也是 `spec/plugin-gui.md` D3（NSView / X11 后补）最便宜的路径。建议 V1 框架升级单独一步、V2 EmbeddedView 接入再单独立项。详见下方小节与 `spec/embedded-view.md`（F-062）。
 - [x] **Patch 预设（F-055，2026-12-04 已立项，M1–M4 2026-12-06 交付）**：统一图片段格式（`.glzpatch`）：单节点预设原位应用（保留 `node_id` / 连线 / 自动化），多节点链复用 F-040 集群安装；`presets/patch/` 预设库菜单 + 命名保存弹窗 + 管理模态（重命名 / 删除 / 应用 / 覆盖确认）；选中音频线时按边界端口把片段插入线中；不做引擎嵌套组节点——见 `spec/preset.md`（D1–D16）。
+- [ ] **键盘输入节点路由（F-064，2026-12-11 立项，草稿）**：source / route 正交（`follow` 跟随选中 + 显式连线 = pin + 正交 `muted`），隐式路由不写文档只画虚线 ghost，录音接管优先；`Device` 侧因缺 held 表延后到 M4。详见下方小节与 `spec/keyboard-input.md`。
 
 ## Patch 预设（F-055，2026-12-04 立项）
 
@@ -436,6 +437,17 @@ Spec：`spec/capacity-budget.md`（D1–D11 + 实测表）。
 - **V4 已落地（F-062/M4，2026-12-10）**：Linux 后端 = 未映射的 X11 子窗口（`create_window` 到 winit 窗口，depth / visual `CopyFromParent`、背景 `None`），`apply_embedded_view` = `configure_window` + `map_window`，`mask` 走 SHAPE 扩展（bounding + input 两种形状，缺失则降级为只按 `visible` 收边）；单位与 Windows 同（`rect * ppp`），**与 macOS 相反**；宿主开自己的 X 连接（X 资源是 server 全局的），`main_window_handle` 补 `Xlib` / `Xcb` 分支。**只有编译门禁**（`cargo clippy --workspace --all-targets --target x86_64-unknown-linux-gnu -- -D warnings` 全绿，`alsa-sys` 的 pkg-config 用假 wrapper 顶过去），Wayland 原生会话明确不嵌（没有 XID）。
 - **V4 顺带修掉的宿主层硬编码（重要）**：CLAP 宿主原本无条件 `GuiApiType::WIN32` + `Window::from_win32_hwnd`，而 `clap_window` 自带 **api 字符串**、插件按它解释句柄；VST3 宿主原本无条件 `kPlatformTypeHWND`。也就是说 **M3 交付时 macOS 其实还开不了插件 GUI**——容器有了，握手却还在说 Win32。现在两者都按平台取值（`default_for_current_platform()` / `HWND` · `NSView` · `X11EmbedWindowID`），两个 fixture 改成按本平台应答，三平台协议测试保持绿。
 - 原 `spec/plugin-gui.md` §12 草案已整体搬入该 spec，那里只留指针。
+
+## 键盘输入节点路由（F-064，2026-12-11 立项）
+
+用户诉求：vk 不只管试听，还承担 MIDI 录音；允许手动连线指定目标，删掉连线后自动（虚线）连到当前选中的 instrument。讨论中补了两条：路由是**每个节点自己的属性**（允许多个自动节点），以及一个与路由正交的 **mute**。
+
+Spec：`spec/keyboard-input.md`（D1–D14 + 状态矩阵 + 触点 + M1–M4）。`plugin-gui.md` §8 已改为指针。
+
+- **问题**（已核代码）：① 先接线才能出声，`Ctrl+L`（`patch_ops.rs:2396`）只是补丁；② 拖线路径 `connect_keyboard_midi`（`:2273`）调 `clear_midi_sources`（`:2094`）会顶掉时间轴 MIDI 连线、并顺带删掉 `arp → 合成器`，而 `Ctrl+L` 不清——同一动作两种语义；③ 扇出与选中无关，弹出声要先读 patch。清空本身多余：键盘线不进引擎图（`engine_sync.rs:95`），`validate` 的 `midi_external_in` 不设上限，注释明写 "Timeline + keyboard together stay legal"。
+- **口径**：source（Computer / Device）与 route（follow / manual）正交，各占面板一处；**显式连线 = pin**，优先于选中，删线即回到跟随；`muted` 是正交开关而非第三档（`manual` + 零连线已经是静音，第三档与它重叠）；隐式路由**不进文档**、不产生 undo，只画 transient 虚线 ghost；目标 = 最后一个选中的 instrument（显式 `audition_target`，不看 selection Vec 的几何序），带 MIDI FX 时投给**链首**。
+- **边界**：录音接管仍优先（听的和录的必须是同一音源）；`Device` 的 follow / mute 因 `MidiInputHub` 无 held 表（`midi_input.rs:189` 只重发 targets，目标一变就漏 Off）延后到 M4，v1 只放 `Computer`；多个节点同时 follow 合法（不同物理源、同一目标，不构成 double trigger）。
+- **M1**：修「拖线清源」两处 + 两条回归单测。**M2**：`midi_chain_head` + `keyboard_live_routes` 四态化（纯函数，model/ui 单测）。**M3**：UI（route radio / mute 开关 / 虚线 ghost / 状态栏四态 / 目标变更挂起）。**M4**：hub held 表 + 开放 Device，顺带修「拔线未送 Off」。
 
 ## 历史系列索引
 

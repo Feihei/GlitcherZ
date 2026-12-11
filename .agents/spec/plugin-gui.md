@@ -136,19 +136,19 @@ pub struct PluginWindowHandle(platform_impl::NativeChild); // Windows: HWND 子�
 
 ## 8 G6 — Keyboard input 节点（MIDI 输入端口）
 
-> **2026-10-22 改版（A 设计）**：vk 从"按选中生效的软路由"变成**输入端口**。旧语义（选中 vk 才接管电脑键盘、未选中回落到选中轨）已废弃。
+> **2026-12-11：路由决策已迁出**。试听 / 录音路由（跟随选中、pin、mute、目标解析、判定矩阵）整体搬入 `keyboard-input.md`（**F-064**），本节只留节点本体、绑定规则与指针，避免两处真源。2026-10-22 的「按选中生效的软路由已废弃」说明一并归入 F-064 的问题陈述。
 
-- 文档：`NodeDoc::Keyboard { node_id, track, source }`，`source: MidiSource = Computer | Device(name)`（`track` 仅作 patch 摆放分组，**不参与路由**；patch 右键菜单 `Keyboard In (computer)`）。
-- **一源一节点**：一个节点只绑一个源，一个源只属于一个节点。`validate` 拒绝重复绑定（两个节点听同一个设备会把同一次按键送进两套互不相关的扇出）。结构即约束：连线和绑定就是唯一事实，看 patch 就知道信号去哪。
-- **无 fallback**：键盘事件只沿该节点的出线走。没有输入节点、或节点没接线 → 静音（状态栏 `Keys → none` + 首次按键给出提示），不再悄悄播选中轨。
-- 默认工程带一个 `Computer` 节点并连到 Track 1 的 instrument：新工程开箱能弹，但那条线是**可见、可删**的一条真实连线，而不是隐式行为。
+- 文档：`NodeDoc::Keyboard { node_id, track, source, follow, muted }`，`source: MidiSource = Computer | Device(name)`（`track` 仅作 patch 摆放分组，**不参与路由**；patch 右键菜单 `Keyboard In (computer)`）。`follow` / `muted` 语义见 F-064 D1/D5。
+- **一源一节点**：一个节点只绑一个源，一个源只属于一个节点。`validate` 拒绝重复绑定（两个节点听同一个设备会把同一次按键送进两套互不相关的扇出）。这条只约束 **source**；**route** 不要求唯一——多个节点同时 follow 是合法的（F-064 D8）。
+- **静音的唯一来源**：没有该节点、或节点 muted、或既无连线也未跟随选中 → 静音。原「无 fallback / 先接线才有声」的规则已由 F-064 取代（跟随选中是默认行为）。
+- **默认工程**：带一个 `Computer` 节点（`follow`），不再预置 `Keyboard → Track 1` 的连线——开箱即可弹，patch 里靠虚线 ghost 显示目标（F-064 D3）。
 - 引擎：**跳过**——不建 processor、不占引擎节点槽；`ExecPlan` 解析时忽略 Keyboard 出边；`CableDoc` 允许 `Keyboard → Instrument` 的 Midi 连线。
-- 路由纯函数：`GraphDoc::computer_keyboard() -> Option<node_id>`（谁绑了电脑键盘）+ `keyboard_routes_from(vk) -> Vec<node_id>`（BFS 沿 Midi 连线收集全部 instrument，按文档序返回）。单测：无连线 / 连效果器（不穿透）/ 多目标全部返回且文档序 / 非键盘节点 / 源唯一性。
-- **多出线**：一个输出口可拉多条 Midi 连线（MIDI 源是"多输出 / 单输入"的一端，与时间轴 track outlet 同规则），一次按键送到全部目标 → 无需混音器即可叠音。每次连线是**新增**（旧实现 `retain` 掉同源连线，把 vk 锁死单目标）；重复连线忽略；上限 `MAX_MIDI_FANOUT`（4）在 dispatch 层拦，文档层不拒（加载别人多连线的工程不会整份失败）。
-- 手持音符只在**掉出路由**的目标上补 `NoteOff`：新加目标不切断正在响的音；删除输入节点/连线时全部释放。
-- **`Ctrl+L` 快速试听**：把选中的 instrument 接到 / 断开电脑键盘节点（只动这几条线，不重写手搭的其他连线；同样受 `MAX_MIDI_FANOUT` 限制）。
-- **屏幕键盘退役**：synth/mixer tab 底部的 on-screen 键盘与 `Keyboard — Track N` 头部一并删除（输入只有一个入口，键盘区不再有"当前轨"概念）；状态栏改为 `Keys → N synth(s) T1 T3`。
-- 硬件 MIDI 输入**未接线**：`Device(name)` 只是占位。落地时的约定：掉线保留绑定并显示缺失，**不自动重绑**（自动挑"下一个可用设备"会静默把键盘送到别的音源）。设备枚举需要新依赖（如 `midir`），单独一步。
+- 路由纯函数：`GraphDoc::computer_keyboard() -> Option<node_id>`（谁绑了电脑键盘）保留；`keyboard_routes_from(vk)` 的 fan-out 语义由 F-064 D4 收窄为「pin 的显式目标集合」，单测随 F-064 M2 一并重写。
+- **多出线 = pin**：一个输出口可拉多条 Midi 连线（与时间轴 track outlet 同规则），有连线时选中不生效，这就是叠音的唯一途径。上限 `MAX_MIDI_FANOUT`（**8**，`graph.rs:80`；旧文本写的 4 是 F-060 之前的数值）在 dispatch 层拦，文档层不拒。
+- 手持音符只在**掉出路由**的目标上补 `NoteOff`：新加目标不切断正在响的音；删除输入节点/连线时全部释放（F-064 复用同一循环，mute 也走它）。
+- **`Ctrl+L`**：语义变为 pin / unpin 选中的 instrument（F-064 D4）；不再是「快速试听」的唯一入口。
+- **屏幕键盘退役**：synth/mixer tab 底部的 on-screen 键盘与 `Keyboard — Track N` 头部一并删除（输入只有一个入口，键盘区不再有「当前轨」概念）；状态栏格式见 F-064 D13。
+- 硬件 MIDI 输入**未接线**：`Device(name)` 只是占位。落地时的约定：掉线保留绑定并显示缺失，**不自动重绑**（自动挑「下一个可用设备」会静默把键盘送到别的音源）。设备枚举需要新依赖（如 `midir`），单独一步。
 - `--auto-play-note`（冒烟/诊断）直接 `EngineCommand::Note { track }`：它验证的是音频链，不是路由。
 
 ## 9 G7 — VST3 IPlugView 镜像（后补，只记差异）
