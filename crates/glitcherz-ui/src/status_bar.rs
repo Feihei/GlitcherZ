@@ -111,47 +111,66 @@ impl GlitcherZApp {
             .unwrap_or_else(|| "—".to_string());
         // G6 / F-064: where the computer keyboard goes. Four states — silent,
         // muted, a recording takeover, or the route the resolution picked
-        // (selection or a pin) — mirroring the input panel's wording.
-        let keys_text = {
+        // (selection or a pin) — mirroring the input panel's wording. The same
+        // phrase serves every hardware input node, so "silent" reads the same
+        // whoever the source is.
+        let (keys_text, hardware_text) = {
             let project = self.project();
             let doc = &project.graph;
-            match doc.computer_keyboard() {
-                Some(vk) => {
-                    let live = doc.keyboard_live_routes(vk, self.vk_audition_target);
-                    if live.muted {
-                        "none (muted)".to_string()
-                    } else if !live.tracks.is_empty() {
-                        let list = live
-                            .tracks
-                            .iter()
-                            .map(|t| format!("T{}", t + 1))
-                            .collect::<Vec<_>>()
-                            .join(" ");
-                        format!("{list} rec")
-                    } else if live.nodes.is_empty() {
-                        "none".to_string()
-                    } else {
-                        let mut tracks: Vec<usize> = live
-                            .nodes
-                            .iter()
-                            .filter_map(|id| doc.node_by_id(*id).map(NodeDoc::track))
-                            .map(|track| track + 1)
-                            .collect();
-                        tracks.sort_unstable();
-                        tracks.dedup();
-                        let list = tracks
-                            .iter()
-                            .map(|t| format!("T{t}"))
-                            .collect::<Vec<_>>()
-                            .join(" ");
-                        format!(
-                            "{list} ({})",
-                            if live.pinned { "pinned" } else { "selection" }
-                        )
-                    }
+            let phrase = |live: &glitcherz_model::KeyboardLive| -> String {
+                if live.muted {
+                    return "none (muted)".to_string();
                 }
-                None => "none".to_string(),
+                if !live.tracks.is_empty() {
+                    let list = live
+                        .tracks
+                        .iter()
+                        .map(|t| format!("T{}", t + 1))
+                        .collect::<Vec<_>>()
+                        .join(" ");
+                    return format!("{list} rec");
+                }
+                if live.nodes.is_empty() {
+                    return "none".to_string();
+                }
+                let mut tracks: Vec<usize> = live
+                    .nodes
+                    .iter()
+                    .filter_map(|id| doc.node_by_id(*id).map(NodeDoc::track))
+                    .map(|track| track + 1)
+                    .collect();
+                tracks.sort_unstable();
+                tracks.dedup();
+                let list = tracks
+                    .iter()
+                    .map(|t| format!("T{t}"))
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                format!(
+                    "{list} ({})",
+                    if live.pinned { "pinned" } else { "selection" }
+                )
+            };
+            let keys = doc
+                .computer_keyboard()
+                .map(|vk| phrase(&doc.keyboard_live_routes(vk, self.vk_audition_target)))
+                .unwrap_or_else(|| "none".to_string());
+            // F-064 M4: a hardware input used to be invisible here — the bar
+            // only spoke for the computer keyboard, so a controller whose node
+            // was silent looked exactly like a working one.
+            let mut parts = Vec::new();
+            for node in &doc.nodes {
+                if let NodeDoc::Keyboard {
+                    node_id,
+                    source: MidiSource::Device(port),
+                    ..
+                } = node
+                {
+                    let live = doc.keyboard_live_routes(*node_id, self.vk_audition_target);
+                    parts.push(format!("{port} → {}", phrase(&live)));
+                }
             }
+            (keys, parts.join(" · "))
         };
         // Status message (disappears automatically after the timeout). This
         // used to be `take_if(.. elapsed() < TTL)`, which *consumed* the
@@ -183,6 +202,10 @@ impl GlitcherZApp {
                 ui.label(format!("Note: {note_text}"));
                 ui.separator();
                 ui.label(format!("Keys → {keys_text}"));
+                if !hardware_text.is_empty() {
+                    ui.separator();
+                    ui.label(&hardware_text);
+                }
                 ui.separator();
                 // F-057: `bar.beat` (meter-aware, U3a/Met M4) plus the song
                 // time integrated over the tempo curve. Both come from the

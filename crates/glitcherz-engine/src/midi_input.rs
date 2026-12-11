@@ -329,6 +329,7 @@ impl MidiInputHub {
             .find(|p| input.port_name(p).is_ok_and(|n| n == port))
             .ok_or_else(|| MidiInputError::PortMissing(port.to_string()))?;
 
+        let target_count = targets.len();
         let route = Arc::new(Mutex::new(PortRoute::new(targets)));
         let cb_route = route.clone();
         let cb_sender = sender.clone();
@@ -362,6 +363,11 @@ impl MidiInputHub {
             },
             (),
         )?;
+
+        // One line per opened port, at `info`: "the device is fine, the
+        // routing is not" is the first thing to check when a controller
+        // appears to do nothing, and a silent node looks identical either way.
+        log::info!("MIDI input '{port}' opened ({target_count} target(s))");
 
         Ok(OpenPort {
             port: port.to_string(),

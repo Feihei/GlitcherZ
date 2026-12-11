@@ -1822,7 +1822,12 @@ impl GlitcherZApp {
                 source: MidiSource::Device(port),
                 transpose: 0,
                 octave: DEFAULT_KEYBOARD_OCTAVE,
-                follow: None,
+                // F-064 D2: a freshly added input node follows the patch
+                // selection, exactly like the computer keyboard. "Plug the
+                // controller in, add its node, play" has to make a sound; a
+                // node that is born manual-and-unwired is indistinguishable
+                // from a broken device. Choosing `Manual cables` is an act.
+                follow: Some(true),
                 muted: false,
             },
             // R4: a live input node (no owning track: recording ownership is
