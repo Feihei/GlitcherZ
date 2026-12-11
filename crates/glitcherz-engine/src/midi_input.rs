@@ -74,8 +74,13 @@ impl PortRoute {
         }
     }
 
-    /// Records the note state one parsed message implies.
-    fn track(&mut self, parsed: ParsedEvent) {
+    /// Records the note state one parsed message implies, and reports whether
+    /// it released the **last** sounding pitch — that edge is what a deferred
+    /// retarget waits for, and it has to be an event: a player who lifts a key
+    /// and presses the next one inside one UI frame never shows an empty table
+    /// to a per-frame sampler.
+    fn track(&mut self, parsed: ParsedEvent) -> bool {
+        let was_sounding = self.held.iter().any(|on| *on);
         match parsed {
             ParsedEvent::Note(NoteEvent::On { note, .. }) => self.hold(note, true),
             ParsedEvent::Note(NoteEvent::Off { note }) => self.hold(note, false),
@@ -83,6 +88,7 @@ impl PortRoute {
             // absolute or re-sent, so they need no release.
             ParsedEvent::Ctrl(_) => {}
         }
+        was_sounding && !self.held.iter().any(|on| *on)
     }
 
     fn hold(&mut self, note: u8, on: bool) {
@@ -104,6 +110,7 @@ impl PortRoute {
             self.pending = Some(next);
             return;
         }
+        log::debug!("MIDI route deferred target applied: {next:?}");
         self.targets = next;
     }
 
@@ -154,9 +161,15 @@ impl PortRoute {
             return released;
         }
         if self.held.iter().any(|on| *on) {
+            log::debug!(
+                "MIDI route deferred: {:?} -> {next:?} ({} note(s) held)",
+                self.targets,
+                self.held.iter().filter(|on| **on).count()
+            );
             self.pending = Some(next);
             return 0;
         }
+        log::debug!("MIDI route {:?} -> {next:?}", self.targets);
         self.targets = next;
         self.pending = None;
         0
@@ -180,6 +193,11 @@ pub struct MidiInputStats {
     received: AtomicU64,
     /// Messages or commands dropped because a queue was full.
     dropped: AtomicU64,
+    /// How many times the last sounding key came up. A counter, not a flag:
+    /// the UI samples it once per frame, and a player who lifts a key and
+    /// presses the next one inside that frame would never be seen holding
+    /// "nothing" — the counter lets the *event* survive the sampling.
+    all_off: AtomicU64,
 }
 
 impl MidiInputStats {
@@ -191,6 +209,11 @@ impl MidiInputStats {
     /// Total events dropped on a full queue.
     pub fn dropped(&self) -> u64 {
         self.dropped.load(Ordering::Relaxed)
+    }
+
+    /// How many times a port went from "something sounding" to "nothing".
+    pub fn all_off(&self) -> u64 {
+        self.all_off.load(Ordering::Relaxed)
     }
 }
 
@@ -282,6 +305,12 @@ impl MidiInputHub {
     /// Counters shared with the callbacks.
     pub fn stats(&self) -> Arc<MidiInputStats> {
         self.stats.clone()
+    }
+
+    /// How many times a port went from sounding to silent (see
+    /// [`MidiInputStats::all_off`]).
+    pub fn all_off(&self) -> u64 {
+        self.stats.all_off()
     }
 
     /// Pitches currently sounding on any open port.
@@ -412,13 +441,16 @@ impl MidiInputHub {
                 // the same lock, so "which notes are on" and "where they were
                 // sent" can never disagree.
                 let mut buf = [MidiTarget::Track(0); MAX_CALLBACK_TARGETS];
-                let count = {
+                let (count, released_all) = {
                     let mut guard = cb_route.lock().unwrap_or_else(PoisonError::into_inner);
-                    guard.track(parsed);
+                    let released_all = guard.track(parsed);
                     let count = guard.targets.len().min(MAX_CALLBACK_TARGETS);
                     buf[..count].copy_from_slice(&guard.targets[..count]);
-                    count
+                    (count, released_all)
                 };
+                if released_all {
+                    stats.all_off.fetch_add(1, Ordering::Relaxed);
+                }
                 for target in &buf[..count] {
                     if !deliver(&cb_sender, *target, parsed) {
                         stats.dropped.fetch_add(1, Ordering::Relaxed);
@@ -690,6 +722,34 @@ mod tests {
         offs.sort_unstable();
         assert_eq!(offs, vec![60, 64], "every held pitch is released");
         assert_eq!(route.release(&tx), 0, "the table is empty afterwards");
+    }
+
+    /// F-064 D8: the wake a deferred retarget waits for is the *edge* where the
+    /// last key comes up. A per-frame sample misses it when the next note is
+    /// pressed inside the same frame; the counter does not.
+    #[test]
+    fn the_last_note_off_of_a_chord_is_reported_once() {
+        let mut route = PortRoute::new(vec![MidiTarget::Node(1)]);
+        assert!(!route.track(ParsedEvent::Note(NoteEvent::On {
+            note: 60,
+            velocity: 1.0,
+        })));
+        assert!(!route.track(ParsedEvent::Note(NoteEvent::On {
+            note: 64,
+            velocity: 1.0,
+        })));
+        assert!(
+            !route.track(ParsedEvent::Note(NoteEvent::Off { note: 60 })),
+            "another key is still down"
+        );
+        assert!(
+            route.track(ParsedEvent::Note(NoteEvent::Off { note: 64 })),
+            "the last key coming up is the wake"
+        );
+        assert!(
+            !route.track(ParsedEvent::Note(NoteEvent::Off { note: 64 })),
+            "a stray note-off is not a second wake"
+        );
     }
 
     #[test]

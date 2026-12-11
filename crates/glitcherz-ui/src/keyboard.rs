@@ -48,6 +48,11 @@ impl HeldNotes {
     pub(crate) fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
+
+    /// How many keys are down (diagnostics: the retarget log names both gates).
+    pub(crate) fn len(&self) -> usize {
+        self.0.len()
+    }
 }
 
 /// I1: the note the computer keyboard starts on.
@@ -95,6 +100,12 @@ impl GlitcherZApp {
             return;
         };
         self.send_to_vk_targets(NoteEvent::Off { note: sounding });
+        // F-064 D8: the last key coming up is what releases a deferred
+        // retarget. Set as an event, not sampled: lifting one key and pressing
+        // the next inside a single frame would otherwise leave the gate shut.
+        if self.held_notes.is_empty() {
+            self.vk_release_wake = true;
+        }
     }
 
     /// I1: the transposition of the computer-keyboard node (0 when the patch
@@ -228,7 +239,20 @@ impl GlitcherZApp {
         // holding keys counts too: the hub defers the same way, and keeping the
         // *display* on the old route is what makes the two sources behave
         // identically.
-        let sounding = !self.held_notes.is_empty() || self.midi_hub.held_notes() > 0;
+        //
+        // The gate is an **event**, not a per-frame sample. Reading "is
+        // anything held right now" misses a release-press that happens inside
+        // one frame: the table never looks empty, the deferred switch never
+        // lands, and the user sees "clicking did nothing until I clicked
+        // again". The hub counts every sounding→silent transition and the
+        // computer keyboard raises the same wake on its last note-off.
+        let all_off = self.midi_hub.all_off();
+        if all_off != self.vk_all_off_seen {
+            self.vk_all_off_seen = all_off;
+            self.vk_release_wake = true;
+        }
+        let sounding = !self.vk_release_wake
+            && !(self.held_notes.is_empty() && self.midi_hub.held_notes() == 0);
         let desired = self.patch_state.audition_target.or_else(|| {
             // Nothing selected yet: the track being edited stands in, then
             // Track 1 — the keyboard must never be dead for an invisible
@@ -240,7 +264,29 @@ impl GlitcherZApp {
                 .map(NodeDoc::node_id)
         });
         if !sounding || self.vk_audition_target.is_none() {
+            if self.vk_audition_target != desired {
+                log::debug!(
+                    "audition target {:?} -> {desired:?} (keys held: {}, port notes: {})",
+                    self.vk_audition_target,
+                    self.held_notes.len(),
+                    self.midi_hub.held_notes()
+                );
+            }
             self.vk_audition_target = desired;
+            self.vk_deferred_target = None;
+            // Consumed: one retarget per release, so a wake left over from an
+            // earlier chord cannot cut the next one.
+            self.vk_release_wake = false;
+        } else if self.vk_audition_target != desired && self.vk_deferred_target != desired {
+            // One line per wanted change, not per frame: this is the state a
+            // user reports as "clicking did nothing".
+            log::debug!(
+                "audition target deferred at {:?}, wanted {desired:?} (keys held: {}, port notes: {})",
+                self.vk_audition_target,
+                self.held_notes.len(),
+                self.midi_hub.held_notes()
+            );
+            self.vk_deferred_target = desired;
         }
         let selection = self.vk_audition_target;
         let live = {
@@ -658,6 +704,11 @@ impl GlitcherZApp {
         if bindings == self.midi_bindings {
             return;
         }
+        log::debug!(
+            "midi bindings {:?} -> {bindings:?} (selection {:?})",
+            self.midi_bindings,
+            self.vk_audition_target
+        );
         self.midi_bindings = bindings.clone();
         let sender = self.engine.command_sender();
         match self.midi_hub.set_bindings(&bindings, &sender) {

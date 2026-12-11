@@ -1846,6 +1846,15 @@ pub struct GlitcherZApp {
     /// cuts the notes that are sounding. The wanted target lives in
     /// [`patch::PatchState::audition_target`]; this is the value in force.
     vk_audition_target: Option<u64>,
+    /// The wanted target already reported as deferred (diagnostics only): one
+    /// debug line per change instead of one per frame while a chord is held.
+    vk_deferred_target: Option<u64>,
+    /// Last `MidiInputHub::all_off()` value seen (F-064 D8): the counter is how
+    /// a release survives being sampled.
+    vk_all_off_seen: u64,
+    /// Something released since the last frame, either source — a deferred
+    /// retarget may land now even if the next key is already down.
+    vk_release_wake: bool,
     /// Hardware MIDI input (R3, spec `recording.md` §3.2): open ports and the
     /// routing snapshots their callbacks read. Control-side only — the
     /// callbacks push into the command queue directly, never through the UI.
@@ -2299,6 +2308,9 @@ impl GlitcherZApp {
             vk_targets: Vec::new(),
             vk_track_targets: Vec::new(),
             vk_audition_target: None,
+            vk_deferred_target: None,
+            vk_all_off_seen: 0,
+            vk_release_wake: false,
             midi_hub: glitcherz_engine::MidiInputHub::new(),
             midi_ports: Vec::new(),
             midi_bindings: Vec::new(),
