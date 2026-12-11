@@ -80,7 +80,7 @@ G6 把 vk 定义成「输入端口」：**先拉线，才发声**（`plugin-gui.
 
 ## 7. 里程碑
 
-- **M1（bug 修复，独立 commit）**：D12——两条 connect 路径都不再清外部源；补两条单测（键盘线 + 时间轴线共存不被删；拖线不再删掉 `arp → 合成器`）。
+- **M1（bug 修复，已交付 2026-12-11）**：D12——两条 connect 路径都不再清外部源；补三条单测（键盘线 + 时间轴线共存不被删；`arp → 合成器` 不会被新连线删掉、且外部源被拒而非静默清链；无 MIDI 输入的目标被拒）；引擎拒绝时文档一并回滚。
 - **M2（纯函数）**：`midi_chain_head` + `keyboard_live_routes` 四态化，model / ui 单测覆盖「无连线 / 单连线 / 多连线 / muted / 接管 / 经 arp 上溯 / 环路拒绝」。
 - **M3（UI）**：`follow` / `muted` 字段 + 面板 radio & 开关 + `audition_target` + 目标变更挂起（松开全部键再生效）+ 虚线 ghost + 状态栏。
 - **M4（device 侧）**：hub held 表 → 开放 `Device` 的 follow / mute，并修掉「拔线未送 Off」。

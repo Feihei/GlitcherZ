@@ -2150,23 +2150,46 @@ impl GlitcherZApp {
         });
     }
 
-    /// Timeline MIDI track → node with the same replace-the-old-source rule
-    /// as every other cable (spec `midi-nodes.md` §7).
+    /// Timeline MIDI track → node (F-064 D12).
+    ///
+    /// The feed is **additive** for external sources: a keyboard cable (or
+    /// another track's feed) into the same instrument stays. The one hard rule
+    /// is `validate`'s "one event source per node", so the model refuses a feed
+    /// onto a node already driven by a MIDI effect instead of silently deleting
+    /// that effect's cable. The engine edge is rolled back together with the
+    /// document when the engine refuses (fan-out limit / queue full) — the
+    /// document must never claim a feed the audio thread does not have.
     pub(crate) fn connect_midi_source(&mut self, track: usize, to_doc: u64) {
+        let duplicate = self.project().graph.cables.iter().any(|cable| {
+            cable.kind == CableKind::Midi
+                && cable.from == PortRef::MidiTrack(track)
+                && cable.to == PortRef::Node(to_doc)
+        });
+        if duplicate {
+            self.set_message("Already connected".to_string());
+            return;
+        }
         let before = self.begin_edit();
         self.session.suspend_history();
-        self.clear_midi_sources(to_doc);
-        self.project_mut()
+        let added = self
+            .project_mut()
             .graph
-            .cables
-            .push(glitcherz_model::CableDoc::midi(track, to_doc));
+            .connect_timeline_midi(track, to_doc);
+        if let Err(err) = added {
+            self.session.resume_history();
+            self.set_message(format!("Connect failed: {err}"));
+            return;
+        }
         let connected = self
             .node_map
             .get(&to_doc)
             .copied()
             .is_some_and(|to| self.engine.connect_midi_node(track, to));
         if !connected {
+            self.session.restore(before);
+            self.session.resume_history();
             self.set_message("MIDI connect failed: fan-out limit / queue full".to_string());
+            return;
         }
         self.session.resume_history();
         self.commit_edit("Connect MIDI", before);
@@ -2260,7 +2283,7 @@ impl GlitcherZApp {
         }
     }
 
-    /// Connect a keyboard-input MIDI cable (G6, spec `plugin-gui.md` §8):
+    /// Connect a keyboard-input MIDI cable (G6, F-064 D12):
     /// **document-only** — the input node has no engine node, so there is no
     /// edge to dispatch; the live routes are resolved per frame from the
     /// document (`GraphDoc::computer_keyboard` + `keyboard_routes_from`).
@@ -2268,18 +2291,15 @@ impl GlitcherZApp {
     /// A MIDI source is one out jack with any number of cables (multi-out /
     /// single-in — the same rule the timeline's track outlets follow), so a
     /// new cable **adds** a destination instead of replacing the previous one:
-    /// that is what makes synth layering possible. Duplicate cables are
-    /// ignored, and the fan-out stops at [`MAX_MIDI_FANOUT`].
+    /// that is what makes synth layering possible.
+    ///
+    /// It also **adds without clearing**: a timeline track feed into the same
+    /// instrument stays, and so does a hand-wired MIDI-effect chain — the old
+    /// `clear_midi_sources` call here deleted both, which is exactly the bug
+    /// this fixes. `GraphDoc::connect_keyboard_midi` owns that rule and the
+    /// "one event source per node" refusal; this only enforces the dispatch
+    /// fan-out cap ([`MAX_MIDI_FANOUT`]) and records one undo step.
     pub(crate) fn connect_keyboard_midi(&mut self, from_doc: u64, to_doc: u64) {
-        let is_vk = self
-            .project()
-            .graph
-            .node_by_id(from_doc)
-            .is_some_and(NodeDoc::is_keyboard);
-        if !is_vk {
-            self.set_message("Connect failed: source is not a virtual keyboard".to_string());
-            return;
-        }
         let existing: Vec<u64> = self
             .project()
             .graph
@@ -2302,12 +2322,16 @@ impl GlitcherZApp {
             return;
         }
         let before = self.begin_edit();
-        self.clear_midi_sources(to_doc);
-        self.project_mut()
+        let added = self
+            .project_mut()
             .graph
-            .cables
-            .push(glitcherz_model::CableDoc::keyboard_midi(from_doc, to_doc));
-        self.commit_edit("Connect Keyboard", before);
+            .connect_keyboard_midi(from_doc, to_doc);
+        match added {
+            Ok(_) => self.commit_edit("Connect Keyboard", before),
+            // Nothing was added: the model refuses a target fed by a MIDI
+            // effect (one event source per node) and a non-keyboard source.
+            Err(err) => self.set_message(format!("Connect failed: {err}")),
+        }
     }
 
     /// Connects one source into a timeline track's **recording input** (R6 D21-D24).

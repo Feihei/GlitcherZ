@@ -5787,6 +5787,101 @@ impl GraphDoc {
             .collect()
     }
 
+    /// Adds one `keyboard → node` MIDI cable (F-064 D12), **without clearing
+    /// the target's other MIDI sources**.
+    ///
+    /// A keyboard cable is document-only routing (the keyboard node never
+    /// enters the engine graph), so it is a pure cable-table edit. It used to
+    /// be preceded by "clear every MIDI in-edge of the target", which deleted
+    /// the timeline's track feed and any hand-wired MIDI-effect chain — the
+    /// drag path silently rewired a patch the user had built.
+    ///
+    /// Two external sources into one instrument are legal (`midi_external_in`
+    /// is uncapped: the default document wires a track and a keyboard to the
+    /// same synth). A **MIDI-effect** feed is not: `validate` requires one
+    /// event source per node, so adding an external feed on top of it is
+    /// refused here rather than producing a document that fails on save.
+    ///
+    /// `Ok(false)` = the cable is already there; the fan-out cap lives at the
+    /// dispatch edge (`MAX_MIDI_FANOUT`), not in the document.
+    pub fn connect_keyboard_midi(&mut self, from: u64, to: u64) -> Result<bool, String> {
+        if !self.node_by_id(from).is_some_and(NodeDoc::is_keyboard) {
+            return Err(format!("node {from} is not a keyboard node"));
+        }
+        let target = self
+            .node_by_id(to)
+            .ok_or_else(|| format!("node {to} does not exist"))?;
+        if !target.has_midi_in() {
+            return Err(format!("node {to} has no MIDI input"));
+        }
+        if let Some(fx) = self.midi_effect_feeding(to) {
+            return Err(format!(
+                "node {to} is fed by MIDI effect {fx} (one event source per node)"
+            ));
+        }
+        let duplicate = self.cables.iter().any(|cable| {
+            cable.kind == CableKind::Midi
+                && cable.from == PortRef::Node(from)
+                && cable.to == PortRef::Node(to)
+        });
+        if duplicate {
+            return Ok(false);
+        }
+        self.cables.push(CableDoc::keyboard_midi(from, to));
+        Ok(true)
+    }
+
+    /// Adds one `timeline MIDI track → node` feed (F-064 D12), keeping every
+    /// other external source of that node.
+    ///
+    /// Same rule as [`GraphDoc::connect_keyboard_midi`]: external feeds are
+    /// additive (a track feed and a keyboard feed coexist), while a MIDI-effect
+    /// in-edge is refused because `validate` allows one event source per node.
+    /// The engine edge is the caller's job — this only edits the document.
+    ///
+    /// `Ok(false)` = the cable is already there.
+    pub fn connect_timeline_midi(&mut self, track: usize, to: u64) -> Result<bool, String> {
+        let target = self
+            .node_by_id(to)
+            .ok_or_else(|| format!("node {to} does not exist"))?;
+        if !target.has_midi_in() {
+            return Err(format!("node {to} has no MIDI input"));
+        }
+        if let Some(fx) = self.midi_effect_feeding(to) {
+            return Err(format!(
+                "node {to} is fed by MIDI effect {fx} (one event source per node)"
+            ));
+        }
+        let duplicate = self.cables.iter().any(|cable| {
+            cable.kind == CableKind::Midi
+                && cable.from == PortRef::MidiTrack(track)
+                && cable.to == PortRef::Node(to)
+        });
+        if duplicate {
+            return Ok(false);
+        }
+        self.cables.push(CableDoc::midi(track, to));
+        Ok(true)
+    }
+
+    /// The MIDI-effect node cabled into `to`, if any (F-064 D12).
+    ///
+    /// Keyboard sources are explicitly **not** MIDI effects: they are the other
+    /// external feed and are allowed to coexist with a track feed.
+    fn midi_effect_feeding(&self, to: u64) -> Option<u64> {
+        self.cables.iter().find_map(|cable| {
+            if cable.kind != CableKind::Midi || cable.to != PortRef::Node(to) {
+                return None;
+            }
+            let PortRef::Node(from) = cable.from else {
+                return None;
+            };
+            self.node_by_id(from)
+                .is_some_and(|node| node.has_midi_out() && !node.is_keyboard())
+                .then_some(from)
+        })
+    }
+
     /// The cable feeding one timeline track's recording input (R6 D22), if the
     /// track is armed by wiring.
     pub fn track_input_source(&self, kind: TrackKind, track: usize) -> Option<&CableDoc> {
@@ -11329,6 +11424,86 @@ mod tests {
             doc.validate(2, 0).is_err(),
             "only vk nodes have a MIDI out port"
         );
+    }
+
+    /// F-064 D12: an external feed is **added**, never swapped in. The vk
+    /// cable used to be preceded by "clear every MIDI in-edge of the target",
+    /// which deleted the timeline's track feed (and any MIDI-effect chain) as
+    /// a side effect of an audition drag.
+    #[test]
+    fn keyboard_and_timeline_feeds_coexist_on_one_instrument() {
+        let mut doc = vk_doc();
+        assert_eq!(doc.connect_timeline_midi(0, 4), Ok(true));
+        assert_eq!(
+            doc.connect_keyboard_midi(6, 4),
+            Ok(true),
+            "the keyboard feed does not replace the track feed"
+        );
+        assert_eq!(doc.cables.len(), 2, "both feeds are in the document");
+        assert_eq!(doc.keyboard_routes_from(6), vec![4]);
+        assert!(
+            doc.validate(2, 0).is_ok(),
+            "timeline + keyboard into one instrument stays legal"
+        );
+
+        // Re-adding either cable is a no-op, not an error.
+        assert_eq!(doc.connect_keyboard_midi(6, 4), Ok(false));
+        assert_eq!(doc.connect_timeline_midi(0, 4), Ok(false));
+        assert_eq!(doc.cables.len(), 2);
+    }
+
+    /// F-064 D12: the one rule that still bites is `validate`'s "one event
+    /// source per node" — a node already driven by a MIDI effect refuses a new
+    /// external feed, and **the existing chain is left intact** (the old path
+    /// deleted it and reported success).
+    #[test]
+    fn a_midi_effect_source_blocks_external_feeds_without_being_deleted() {
+        let mut doc = vk_doc();
+        doc.nodes.push(arp_node(8));
+        doc.cables.push(CableDoc {
+            kind: CableKind::Midi,
+            from: PortRef::Node(8),
+            to: PortRef::Node(4),
+            param: AutoParam::default(),
+            in_port: 0,
+            map: None,
+        });
+        assert!(
+            doc.validate(2, 0).is_ok(),
+            "arp → instrument alone is legal"
+        );
+
+        assert!(
+            doc.connect_keyboard_midi(6, 4).is_err(),
+            "an external feed cannot join a MIDI-effect source"
+        );
+        assert!(
+            doc.connect_timeline_midi(0, 4).is_err(),
+            "a track feed cannot join a MIDI-effect source either"
+        );
+        assert_eq!(doc.cables.len(), 1, "the arp cable is still there");
+        assert_eq!(doc.cables[0].from, PortRef::Node(8));
+
+        // The chain is idle, not sacred: drop it and the feed is accepted.
+        doc.cables.clear();
+        assert_eq!(doc.connect_keyboard_midi(6, 4), Ok(true));
+    }
+
+    /// F-064 D12: the helpers only ever add legal MIDI in-edges — a keyboard
+    /// node has no MIDI input, and a missing node is an error, not a panic.
+    #[test]
+    fn midi_feeds_reject_targets_without_a_midi_input() {
+        let mut doc = vk_doc();
+        assert!(
+            doc.connect_timeline_midi(0, 6).is_err(),
+            "keyboard has no MIDI in"
+        );
+        assert!(doc.connect_keyboard_midi(6, 6).is_err());
+        assert!(
+            doc.connect_timeline_midi(0, 99).is_err(),
+            "a missing node is refused"
+        );
+        assert!(doc.cables.is_empty());
     }
 
     /// R6 (spec `recording.md` §5 D21-D24): one recording source per track
