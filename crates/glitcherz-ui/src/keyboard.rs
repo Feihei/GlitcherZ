@@ -43,6 +43,11 @@ impl HeldNotes {
     pub(crate) fn clear(&mut self) {
         self.0.clear();
     }
+
+    /// Whether any key is down — the retarget gate (F-064 D8).
+    pub(crate) fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
 }
 
 /// I1: the note the computer keyboard starts on.
@@ -174,7 +179,7 @@ impl GlitcherZApp {
         if self.vk_targets.is_empty() && self.vk_track_targets.is_empty() {
             if matches!(event, NoteEvent::On { .. }) {
                 self.set_message(
-                    "Keyboard is not wired: cable the input node to an instrument or a track recording input"
+                    "Keyboard has no destination: select a synth in the patch, or cable the input node"
                         .to_string(),
                 );
             }
@@ -215,7 +220,25 @@ impl GlitcherZApp {
     /// that were actually sent (post-transpose), not the physical keys — a
     /// transposed note-on needs a transposed note-off or the voice sticks.
     pub(crate) fn refresh_vk_targets(&mut self) {
-        let selection = self.audition_target;
+        // F-064 D6: the patch selection names the target. A project with
+        // nothing selected (fresh document, click on empty canvas) falls back
+        // to the first track's instrument, so the keyboard is never dead for a
+        // reason the patch does not show. D8: a retarget waits for the chord to
+        // end — switching mid-note would cut the sounding voices.
+        let desired = self.patch_state.audition_target.or_else(|| {
+            // Nothing selected yet: the track being edited stands in, then
+            // Track 1 — the keyboard must never be dead for an invisible
+            // reason.
+            let graph = &self.project().graph;
+            graph
+                .instrument_of_track(self.selected_track)
+                .or_else(|| graph.instrument_of_track(0))
+                .map(NodeDoc::node_id)
+        });
+        if self.held_notes.is_empty() || self.vk_audition_target.is_none() {
+            self.vk_audition_target = desired;
+        }
+        let selection = self.vk_audition_target;
         let live = {
             let doc = &self.project().graph;
             doc.computer_keyboard()
@@ -281,10 +304,14 @@ impl GlitcherZApp {
         ui.weak("Live input source and its destination instrument(s).");
         ui.add_space(6.0);
 
-        let Some(current) = self.project().graph.node_by_id(node).and_then(|n| match n {
-            NodeDoc::Keyboard { source, .. } => Some(source.clone()),
-            _ => None,
-        }) else {
+        let Some((current, follows, muted)) =
+            self.project().graph.node_by_id(node).and_then(|n| match n {
+                NodeDoc::Keyboard { source, .. } => {
+                    Some((source.clone(), n.follows_selection(), n.is_muted()))
+                }
+                _ => None,
+            })
+        else {
             return;
         };
 
@@ -293,9 +320,65 @@ impl GlitcherZApp {
         let live = self
             .project()
             .graph
-            .keyboard_live_routes(node, self.audition_target);
+            .keyboard_live_routes(node, self.vk_audition_target);
+        let pinned = live.pinned;
         let (track_routes, node_routes) = (live.tracks, live.nodes);
 
+        // F-064 D1/D5: route and mute are document facts about *this* node, so
+        // each is one undo step; "follow" and "silent" stay separate knobs
+        // because they answer different questions. D10: a hardware input stays
+        // manual for now — retargeting one needs a held-note table on the hub
+        // side, otherwise a click mid-chord leaks a note-off.
+        let hardware = !matches!(current, MidiSource::Computer);
+        ui.add_space(6.0);
+        ui.label("Route");
+        let mut route_choice: Option<bool> = None;
+        ui.horizontal(|ui| {
+            let follow_radio = ui
+                .add_enabled(
+                    !hardware,
+                    egui::RadioButton::new(follows, "Follow selection"),
+                )
+                .on_disabled_hover_text(
+                    "Hardware inputs stay manual until the hub can release held notes",
+                );
+            if follow_radio.clicked() && !follows {
+                route_choice = Some(true);
+            }
+            if ui.radio(!follows, "Manual cables").clicked() && follows {
+                route_choice = Some(false);
+            }
+        });
+        ui.weak("Follow plays whichever synth is selected in the patch; manual only follows the cables.");
+        let mut muted_now = muted;
+        let mute_box = ui
+            .add_enabled(!hardware, egui::Checkbox::new(&mut muted_now, "Mute"))
+            .on_disabled_hover_text(
+                "Hardware inputs stay manual until the hub can release held notes",
+            );
+        if mute_box.changed() {
+            let before = self.begin_edit();
+            if let Some(NodeDoc::Keyboard { muted: slot, .. }) =
+                self.project_mut().graph.node_by_id_mut(node)
+            {
+                *slot = muted_now;
+            }
+            self.commit_edit("Mute Keyboard", before);
+            // Held notes are released by `refresh_vk_targets` on the next
+            // frame: the destinations drop out of the route.
+        }
+        if let Some(follow) = route_choice {
+            let before = self.begin_edit();
+            if let Some(NodeDoc::Keyboard { follow: slot, .. }) =
+                self.project_mut().graph.node_by_id_mut(node)
+            {
+                *slot = Some(follow);
+            }
+            self.commit_edit("Keyboard Route", before);
+        }
+
+        ui.separator();
+        ui.label("Source");
         let mut choice: Option<MidiSource> = None;
         let computer_selected = matches!(current, MidiSource::Computer);
         if ui.radio(computer_selected, "Computer keyboard").clicked() && !computer_selected {
@@ -359,20 +442,33 @@ impl GlitcherZApp {
                 );
             }
         }
-        if !track_routes.is_empty() {
+        if muted {
+            ui.colored_label(
+                egui::Color32::from_rgb(220, 160, 80),
+                "Muted: the route is kept, nothing is dispatched.",
+            );
+        } else if !track_routes.is_empty() {
             let list: Vec<String> = track_routes
                 .iter()
                 .map(|track| format!("Track {}", track + 1))
                 .collect();
             ui.weak(format!(
-                "Plays and records: {} (direct cables are dormant)",
+                "Plays and records: {} (cables and the selection are dormant)",
                 list.join(", ")
             ));
         } else if node_routes.is_empty() {
-            ui.weak("No destination: cable this node's MIDI out to an instrument or a track recording input.");
+            ui.weak("No destination: select a synth in the patch, or cable this node's MIDI out.");
         } else {
             let list: Vec<String> = node_routes.iter().map(|id| format!("#{id}")).collect();
-            ui.weak(format!("Plays: {}", list.join(", ")));
+            ui.weak(format!(
+                "Plays: {} ({})",
+                list.join(", "),
+                if pinned {
+                    "pinned by cable"
+                } else {
+                    "selection"
+                }
+            ));
         }
 
         if let Some(source) = choice {
@@ -520,7 +616,7 @@ impl GlitcherZApp {
     /// while the cable exists, so idle playing, recording and playback all use
     /// the same path.
     pub(crate) fn sync_midi_bindings(&mut self) {
-        let selection = self.audition_target;
+        let selection = self.vk_audition_target;
         let bindings = {
             let doc = &self.project().graph;
             let mut out: Vec<(String, Vec<MidiTarget>)> = Vec::new();

@@ -6808,11 +6808,11 @@ pub fn default_graph_doc(midi_track_count: usize, audio_track_count: usize) -> G
         cables.push(CableDoc::audio_to_channel(voice_id, mixer_id, 0));
     }
 
-    // One computer-keyboard input node, cabled to the first track's
-    // instrument (spec `plugin-gui.md` §8): a fresh project plays from the
-    // computer keyboard, but through an explicit, visible, deletable route
-    // instead of the old implicit track fallback.
-    if let Some(voice_id) = first_voice {
+    // One computer-keyboard input node (F-064 D2/D3): a fresh project plays
+    // from the computer keyboard without any cable at all — the node follows
+    // the patch selection, and the audition edge is drawn as a transient ghost
+    // instead of being written into the document.
+    if first_voice.is_some() {
         let keyboard_id = next_id;
         next_id += 1;
         nodes.push(NodeDoc::Keyboard {
@@ -6824,7 +6824,6 @@ pub fn default_graph_doc(midi_track_count: usize, audio_track_count: usize) -> G
             follow: None,
             muted: false,
         });
-        cables.push(CableDoc::keyboard_midi(keyboard_id, voice_id));
     }
 
     // Audio tracks get their generator node so the lane is visible in the
@@ -10441,9 +10440,10 @@ mod tests {
             4,
             "instrument + mixer + keyboard + audio-track node"
         );
-        // Cables: midi self-connection + instrument→mixer + mixer→master +
-        // keyboard→instrument.
-        assert_eq!(graph.cables.len(), 4);
+        // Cables: midi self-connection + instrument→mixer + mixer→master. The
+        // keyboard's audition route is *not* one of them any more (F-064 D3 —
+        // it follows the patch selection and is drawn as a ghost).
+        assert_eq!(graph.cables.len(), 3);
         let voice = graph
             .instrument_of_track(0)
             .expect("track 0 keeps a playable instrument");
@@ -10653,11 +10653,19 @@ mod tests {
     /// keyboard plays out of the box, but through a visible route instead of
     /// an implicit track fallback.
     #[test]
-    fn default_project_ships_one_routed_computer_keyboard() {
+    fn default_project_ships_a_following_computer_keyboard() {
         let graph = default_graph_doc(DEFAULT_MIDI_TRACKS, 0);
         let vk = graph.computer_keyboard().expect("default keyboard node");
         let first_voice = graph.instrument_of_track(0).expect("track 0 voice");
-        assert_eq!(graph.keyboard_routes_from(vk), vec![first_voice.node_id()]);
+        assert!(
+            graph.keyboard_routes_from(vk).is_empty(),
+            "F-064: no audition cable is written into a fresh document"
+        );
+        // ... but it still plays: the UI falls back to track 1 while nothing
+        // is selected, and the node follows the selection.
+        let live = graph.keyboard_live_routes(vk, Some(first_voice.node_id()));
+        assert_eq!(live.nodes, vec![first_voice.node_id()]);
+        assert!(!live.pinned && !live.muted);
         assert!(graph.validate(DEFAULT_MIDI_TRACKS, 0).is_ok());
         assert_eq!(
             graph.nodes.iter().filter(|n| n.is_keyboard()).count(),

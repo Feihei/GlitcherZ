@@ -86,7 +86,7 @@
 | F-061 | clip 窗口跟随的软上限（内容自由写入 + 邻居上限 + `midi.notes_paste`） | EDIT / PROJ / UI | `clip-window-cap.md` | M1–M3 ✅ |
 | F-062 | 插件编辑器接入 `egui::EmbeddedView`（几何/可见性交给 egui，Win32 region 裁剪，macOS `NSView` 容器，Linux X11 子窗口 + SHAPE，宿主层按平台握手） | PLUG / UI | `embedded-view.md` | M1–M4 ✅（macOS / Linux 仅编译验证） |
 | F-063 | 任意轨道 / 通道删除（timeline 轨道头 ×、mixer 通道条 ×；引擎复用 reorder 的 `apply_document` 重建路径，后方索引与 sequencer clip 表重编号） | EDIT / MIX / UI | `track-channel-removal.md` | ✅ |
-| F-064 | 键盘输入节点路由（source / route 正交：`follow` 跟随选中 + 显式连线 = pin + 正交 `muted` 开关；隐式路由不写文档、只画虚线 ghost；录音接管优先；Device 侧因缺 held 表延后到 M4） | PATCH / UI | `keyboard-input.md` | 草稿（2026-12-11 立项） |
+| F-064 | 键盘输入节点路由（source / route 正交：`follow` 跟随选中 + 显式连线 = pin + 正交 `muted` 开关；隐式路由不写文档、只画虚线 ghost；录音接管优先；Device 侧因缺 held 表延后到 M4） | PATCH / UI | `keyboard-input.md` | M1–M3 ✅ / M4 待做 |
 
 > 无独立 spec 的历史条目（transport / 文件管理 U2 / U10 / U14 / I 系列 / B2 / W3a–c 等）保留字母别名，不做回溯编号；新特性一律先写 spec 再领号。
 
@@ -945,6 +945,20 @@ G1（gui 扩展宿主）/ G2（Win32 嵌入容器）/ G3（参数回接）已落
 - **`Ctrl+L` 快速试听**：`toggle_audition_route` 把选中的 instrument 接到 / 断开电脑键盘节点；全连 → 只删这几条，未全连 → 补缺的那几条并检查 `MAX_MIDI_FANOUT`。不重写手搭的其他连线。快捷键在全局 handler 的 Ctrl 分支里，不与演奏映射冲突。
 - **屏幕键盘退役（2026-10-22）**：`keyboard_section`（on-screen 键盘 + `Keyboard — Track N` 头部 + `mouse_down_notes`/`BLACK_SEMIS`）整段删除；状态栏新增 `Keys → N synth(s) T1 T3`（空则 `none`）。副作用：键位提示不再常显（如需再补，放输入节点 tooltip）。
 - **无引擎节点路径的守卫**：`create_patch_node` 对键盘节点跳过"引擎安装是否成功"的判定（否则会被判失败回滚），`delete_graph_node` / `remove_last_midi_track` 对 `node_map` 缺失的节点不做 `remove_node`/`retire_guard`。
+
+### F-064 · 键盘输入节点路由（PATCH / UI，2026-12-11）
+
+spec：`spec/keyboard-input.md`（D1–D14）。替换 G6 的路由口径：**source 与 route 正交**，连线不再是「能不能弹」的前提。
+
+- **文档字段**：`NodeDoc::Keyboard { follow: Option<bool>, muted: bool }`，`#[serde(default)]` 纯加性、`PROJECT_VERSION` 不变。`None` 由 `NodeDoc::follows_selection()` 按 source 推导（Computer → 跟随选中，Device → 手动），所以旧工程行为不变；`is_muted()` 同处。
+- **纯函数**：`GraphDoc::keyboard_live_routes(node, selection) -> KeyboardLive { tracks, nodes, pinned, muted }`，优先级 **mute → 录音接管 → pin → follow**；`midi_chain_head(target)` 沿 `Node→Node` MIDI 上溯穿过 `Arpeggiator` / `Portamento`，带 visited 集合，非法环不死循环。`keyboard_routes_from` 收窄为**直接目标**（旧 BFS 只返回 Instrument，`vk→arp→合成器` 时 arp 收不到任何音符、音符直奔合成器）。
+- **外部源不再互清**：`connect_keyboard_midi` / `connect_midi_source` 走 `GraphDoc::connect_keyboard_midi` / `connect_timeline_midi`（追加 + 去重），只有 `connect_event_cable` 保留「MIDI 效果器来源 ↔ 外部来源」的单源清理（`validate` 的 `midi_event_in` 与 `midi_external_in` 互斥）。引擎拒绝时 `connect_midi_source` 用 `session.restore(before)` 回滚文档。
+- **UI 目标**：`PatchState.audition_target`（点选 instrument 才改写，点效果器/空白保持「粘住」，纯 view state，不写文档不入 undo）+ `GlitcherZApp.vk_audition_target`（**生效值**：`HeldNotes` 非空时延后切换，避免和弦中途换音源）。无选区时回落 `selected_track` 的 instrument，再退 Track 1。
+- **画布**：follow 的隐式连线用 `state.cable_controls_with_offset` 合成一条临时 `CableDoc` 求贝塞尔，再 `dashed_line_many` 画成半透明虚线 ghost——不参与 hit-test / 选中 / 删除；muted 节点压暗 + 底部 `muted` 标签，其出线按 dormant 的 0.3 alpha 渲染（复用 `dormant_cable_track` 那条通路）。
+- **状态栏**：`Keys → T3 (selection)` / `T3 (pinned)` / `T2 rec` / `none` / `none (muted)`，与输入面板文案同一套措辞。
+- **默认工程**：不再写 `keyboard → 乐器` 连线（`default_project_graph_is_fully_explicit` 的连线数 4 → 3），新工程靠 follow + Track 1 回落开箱能弹。
+- **mute 的释放**：不新增引擎命令，靠 `refresh_vk_targets` 既有的「掉出目标补 Off」；不能用 `EngineCommand::Panic`（全局，会把回放一起掐）。
+- **未做（M4）**：`Device` 的 follow / mute——`MidiInputHub::set_bindings` 只重发布 targets、没有 held 表，目标一变就漏 NoteOff；补表后再开放，顺带修「拔线未送 Off」。
 
 ### VST3 编辑器镜像（G7，spec `plugin-gui.md` §9，2026-10-21）
 

@@ -1,7 +1,7 @@
 # 键盘输入节点路由（Keyboard Input Routing）
 
 > ID: F-064 · 域: PATCH / UI
-> 状态：实施中（2026-12-11 立项；M1 / M2 已交付，M3 / M4 待做）
+> 状态：已交付（2026-12-11 立项；M1–M3 完成，M4 待做）
 > 关联：`plugin-gui.md` §8（G6 原文；路由决策已整体迁出，那里只留节点本体与指针）、`midi-nodes.md`（D1 端口身份、D10 投递路径、§7 单源校验）、`recording.md`（R6 D31/D33 录音接管）、`node-graph.md`（D3 连线三类型）
 
 ## 1. 问题
@@ -83,7 +83,7 @@ G6 把 vk 定义成「输入端口」：**先拉线，才发声**（`plugin-gui.
 
 - **M1（bug 修复，已交付 2026-12-11）**：D12——两条 connect 路径都不再清外部源；补三条单测（键盘线 + 时间轴线共存不被删；`arp → 合成器` 不会被新连线删掉、且外部源被拒而非静默清链；无 MIDI 输入的目标被拒）；引擎拒绝时文档一并回滚。
 - **M2（纯函数，已交付 2026-12-11）**：`NodeDoc::Keyboard` 加 `follow: Option<bool>` / `muted: bool`（加性、`PROJECT_VERSION` 不变；旧文档 `None` 按 source 推导）；`NodeDoc::follows_selection` / `is_muted`；`GraphDoc::midi_chain_head`（带 visited 集合，非法环不死循环）；`GraphDoc::keyboard_live_routes(node, selection) -> KeyboardLive`（四态：mute → takeover → pin → follow）；`keyboard_routes_from` 收窄为「直接目标」（修掉顺带发现的 §1 第 4 条：arp 收不到音符）。单测 7 条覆盖四态 + 链头 + 环 + 旧文档解析。UI 侧只剩传参（`audition_target` 字段先落位，M3 才写值），行为与 M1 后一致。
-- **M3（UI）**：`follow` / `muted` 字段 + 面板 radio & 开关 + `audition_target` + 目标变更挂起（松开全部键再生效）+ 虚线 ghost + 状态栏。
+- **M3（UI，已交付 2026-12-11）**：面板 Route 二档 radio + `Mute` 开关（各一步 undo）；`PatchState.audition_target` 在 `point_select` 里由 instrument 点击写入并保持粘住；`GlitcherZApp.vk_audition_target` 是生效值，`HeldNotes` 非空时延后切换；无选区回落 `selected_track` 的 instrument → Track 1；画布虚线 ghost + muted 压暗与标签；状态栏四态；默认工程去掉预置连线（连线 4 → 3）；`Ctrl+L` 文案改为 pin/unpin。
 - **M4（device 侧）**：hub held 表 → 开放 `Device` 的 follow / mute，并修掉「拔线未送 Off」。
 
 每阶段 `cargo fmt && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace`（沙箱外）。

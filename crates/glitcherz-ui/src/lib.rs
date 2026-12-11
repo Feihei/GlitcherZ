@@ -1831,7 +1831,7 @@ pub struct GlitcherZApp {
     /// **computer-keyboard input node** currently feeds, in document order.
     /// Empty = the input is silent (unbound, unconnected and not following the
     /// selection, or muted). Recomputed once per frame from the document plus
-    /// [`Self::audition_target`].
+    /// [`Self::vk_audition_target`].
     ///
     /// One node may cable several targets (one out jack, many cables, the MIDI
     /// multi-out / single-in rule), so a key press reaches all of them — cheap
@@ -1841,10 +1841,11 @@ pub struct GlitcherZApp {
     /// when the node has a cable into a track's recording input, those tracks
     /// are its destinations and every other route goes dormant.
     vk_track_targets: Vec<usize>,
-    /// F-064 D6: the synth the patch selection last pointed at — the implicit
-    /// destination of a `follow` keyboard node. UI state, never persisted and
-    /// never an undo step (the route is a monitor path, not a cable).
-    audition_target: Option<u64>,
+    /// F-064 D6/D8: the synth the keyboard is **actually** aimed at right now —
+    /// the patch selection, deferred while a chord is held so a retarget never
+    /// cuts the notes that are sounding. The wanted target lives in
+    /// [`patch::PatchState::audition_target`]; this is the value in force.
+    vk_audition_target: Option<u64>,
     /// Hardware MIDI input (R3, spec `recording.md` §3.2): open ports and the
     /// routing snapshots their callbacks read. Control-side only — the
     /// callbacks push into the command queue directly, never through the UI.
@@ -2297,7 +2298,7 @@ impl GlitcherZApp {
             octave_base: 60,
             vk_targets: Vec::new(),
             vk_track_targets: Vec::new(),
-            audition_target: None,
+            vk_audition_target: None,
             midi_hub: glitcherz_engine::MidiInputHub::new(),
             midi_ports: Vec::new(),
             midi_bindings: Vec::new(),

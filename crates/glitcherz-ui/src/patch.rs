@@ -1403,6 +1403,12 @@ pub struct PatchState {
     positions: HashMap<PatchId, Pos2>,
     /// Current selection (nodes and/or cables).
     selection: Selection,
+    /// F-064 D6: the instrument the last point-select landed on — the wanted
+    /// destination of a `follow` keyboard node. Sticky by design: selecting an
+    /// effect, a mixer or empty canvas keeps it, so tweaking a downstream
+    /// processor does not silence the keyboard. View state only — never
+    /// written to the document, never an undo step.
+    pub(crate) audition_target: Option<u64>,
     /// Drag in progress.
     drag: Option<DragKind>,
     /// Parameters awaiting selection after dropping an automation cable drag: `(track index,
@@ -1452,6 +1458,7 @@ impl Default for PatchState {
             zoom: 1.0,
             positions: HashMap::default(),
             selection: Selection::default(),
+            audition_target: None,
             drag: None,
             pending_auto: None,
             add_menu: None,
@@ -3346,6 +3353,19 @@ impl PatchState {
                     cables: Vec::new(),
                 };
             }
+            // F-064 D6: point-selecting an **instrument** rewrites the audition
+            // target (the synth a `follow` keyboard node plays). Clicking an
+            // effect, a mixer or empty canvas deliberately does not — tuning a
+            // downstream processor must not silence the keyboard.
+            if let PatchId::Node(node) = id
+                && self.selection.contains_node(id)
+                && deps
+                    .doc
+                    .node_by_id(node)
+                    .is_some_and(|n| matches!(n, NodeDoc::Instrument { .. }))
+            {
+                self.audition_target = Some(node);
+            }
             Some(id)
         } else if let Some(i) = self.hit_cable_midpoint(rect_min, sp, deps) {
             // Click on a cable's midpoint control dot: open the insert/delete menu.
@@ -4458,21 +4478,29 @@ pub fn show(ui: &mut egui::Ui, state: &mut PatchState, deps: PatchDeps<'_>) -> V
     // R6 D33: a keyboard node wired into a track input takes over its own
     // output, so its direct MIDI cables no longer dispatch. They stay in the
     // document (nothing is deleted automatically) but render dormant.
+    //
+    // F-064 D5: a muted input node is the same kind of "route kept, nothing
+    // sent", so its cables fade with the dormant ones instead of looking live.
+    let muted_vk = doc
+        .computer_keyboard()
+        .filter(|id| doc.node_by_id(*id).is_some_and(NodeDoc::is_muted));
     for (i, cable) in doc.cables.iter().enumerate() {
         let Some(bez) = state.cable_controls_indexed(rect.min, i, &deps) else {
             continue;
         };
         let dormant = dormant_cable_track(doc, cable);
+        let from_muted = matches!(cable.from, PortRef::Node(from) if Some(from) == muted_vk);
+        let dim = dormant.is_some() || from_muted;
         let selected = state.selection.cables.contains(&i);
         let color = if selected {
             Color32::WHITE
         } else {
-            cable_color(cable.kind).gamma_multiply(if dormant.is_some() { 0.3 } else { 1.0 })
+            cable_color(cable.kind).gamma_multiply(if dim { 0.3 } else { 1.0 })
         };
         let stroke = egui::Stroke::new(
             if selected {
                 3.5
-            } else if dormant.is_some() {
+            } else if dim {
                 1.2
             } else {
                 2.0
@@ -4517,6 +4545,41 @@ pub fn show(ui: &mut egui::Ui, state: &mut PatchState, deps: PatchDeps<'_>) -> V
                 FontId::proportional(10.0),
                 Color32::from_rgb(220, 190, 120),
             );
+        }
+    }
+
+    // ---- F-064 D3: the implicit audition edge ----
+    // A `follow` keyboard node has no cable in the document: its destination is
+    // the patch selection. It is drawn as a **ghost** (dashed, half alpha, no
+    // hit-testing) so "structure is the truth" still holds visually without
+    // turning every click into a document edit.
+    if let Some(vk) = doc.computer_keyboard() {
+        let live = doc.keyboard_live_routes(vk, state.audition_target);
+        if !live.pinned
+            && !live.muted
+            && !live.is_silent()
+            && let Some(&target) = live.nodes.first()
+        {
+            let ghost = CableDoc {
+                kind: CableKind::Midi,
+                from: PortRef::Node(vk),
+                to: PortRef::Node(target),
+                param: AutoParam::default(),
+                in_port: 0,
+                map: None,
+            };
+            if let Some(bez) = state.cable_controls_with_offset(rect.min, &ghost, &deps, 0.0) {
+                let points = bezier_points(bez, CABLE_DASH_SAMPLES);
+                let mut shapes = Vec::new();
+                egui::Shape::dashed_line_many(
+                    &points,
+                    egui::Stroke::new(1.6, cable_color(CableKind::Midi).gamma_multiply(0.55)),
+                    CABLE_DASH_LENGTH,
+                    CABLE_DASH_GAP,
+                    &mut shapes,
+                );
+                painter.extend(shapes);
+            }
         }
     }
 
@@ -4595,6 +4658,14 @@ pub fn show(ui: &mut egui::Ui, state: &mut PatchState, deps: PatchDeps<'_>) -> V
             continue;
         }
         let (stroke, fill) = node_color(id, doc);
+        // F-064 D5: a muted input node is dimmed and labelled — a saved mute
+        // must never read as "the keyboard is broken".
+        let muted = matches!(id, PatchId::Node(node) if Some(node) == muted_vk);
+        let (stroke, fill) = if muted {
+            (stroke.gamma_multiply(0.5), fill.gamma_multiply(0.45))
+        } else {
+            (stroke, fill)
+        };
         let selected = state.selection.contains_node(id);
         painter.rect_filled(r, 4.0, fill);
         painter.rect_stroke(
@@ -4615,8 +4686,17 @@ pub fn show(ui: &mut egui::Ui, state: &mut PatchState, deps: PatchDeps<'_>) -> V
             egui::Align2::CENTER_CENTER,
             text,
             FontId::proportional(13.0),
-            Color32::from_rgb(225, 225, 228),
+            Color32::from_rgb(225, 225, 228).gamma_multiply(if muted { 0.5 } else { 1.0 }),
         );
+        if muted {
+            painter.text(
+                Pos2::new(r.center().x, r.bottom() - 9.0),
+                egui::Align2::CENTER_CENTER,
+                "muted",
+                FontId::proportional(10.0),
+                Color32::from_rgb(220, 150, 90),
+            );
+        }
 
         // Output ports (the timeline draws one per track with a small label).
         for (port, p) in state.out_ports_screen(rect.min, id, &deps) {

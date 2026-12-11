@@ -524,7 +524,7 @@ impl GlitcherZApp {
         let live = self
             .project()
             .graph
-            .keyboard_live_routes(node, self.audition_target);
+            .keyboard_live_routes(node, self.vk_audition_target);
         for track in live.tracks {
             self.engine.send(EngineCommand::Note { track, event });
         }
@@ -2414,13 +2414,14 @@ impl GlitcherZApp {
         ));
     }
 
-    /// Ctrl+L (G6 quick audition): toggle MIDI cables from the
-    /// computer-keyboard input node to every **selected instrument node**.
+    /// Ctrl+L (F-064 D4): pin / unpin the **selected instrument nodes** to the
+    /// computer-keyboard input node.
     ///
-    /// Unlinked selection → link it; fully linked selection → unlink exactly
-    /// those. Cables to other instruments are left untouched, so the shortcut
-    /// never silently rewires a hand-built patch (layering survives), and the
-    /// `MAX_MIDI_FANOUT` ceiling still applies when linking.
+    /// A cable is a pin: while one exists the node ignores the patch selection,
+    /// which is how deliberate layering stays possible. Unlinked selection →
+    /// pin it; fully linked selection → unpin exactly those. Cables to other
+    /// instruments are left untouched, and the `MAX_MIDI_FANOUT` ceiling still
+    /// applies when pinning.
     pub(crate) fn toggle_audition_route(&mut self) {
         let selected = self.patch_state.selected_doc_nodes();
         let instruments: Vec<u64> = self
@@ -2432,7 +2433,7 @@ impl GlitcherZApp {
             .map(NodeDoc::node_id)
             .collect();
         if instruments.is_empty() {
-            self.set_message("Select an instrument node in the patch to audition it".to_string());
+            self.set_message("Select an instrument node in the patch to pin it".to_string());
             return;
         }
         let Some(vk) = self.project().graph.computer_keyboard() else {
@@ -2465,7 +2466,7 @@ impl GlitcherZApp {
                     && matches!(c.to, PortRef::Node(id) if instruments.contains(&id)))
             });
             self.commit_edit("Unlink Audition", before);
-            self.set_message("Keyboard unlinked from the selected synth".to_string());
+            self.set_message("Keyboard unpinned from the selected synth".to_string());
             return;
         }
         if linked.len() + missing.len() > MAX_MIDI_FANOUT {
@@ -2483,7 +2484,7 @@ impl GlitcherZApp {
         }
         self.commit_edit("Link Audition", before);
         self.set_message(format!(
-            "Keyboard linked to {} synth{}",
+            "Keyboard pinned to {} synth{}",
             missing.len(),
             if missing.len() == 1 { "" } else { "s" }
         ));

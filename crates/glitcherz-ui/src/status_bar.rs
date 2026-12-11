@@ -109,41 +109,49 @@ impl GlitcherZApp {
                 }
             })
             .unwrap_or_else(|| "—".to_string());
-        // G6: where the computer keyboard goes (the on-screen keyboard panel
-        // is gone — the patch decides, so the status bar says where).
-        let keys_text = if self.vk_targets.is_empty() && self.vk_track_targets.is_empty() {
-            "none".to_string()
-        } else {
-            let mut parts = Vec::new();
-            if !self.vk_track_targets.is_empty() {
-                let list = self
-                    .vk_track_targets
-                    .iter()
-                    .map(|t| format!("T{}", t + 1))
-                    .collect::<Vec<_>>()
-                    .join(" ");
-                parts.push(format!(
-                    "{} rec track(s) {list}",
-                    self.vk_track_targets.len()
-                ));
+        // G6 / F-064: where the computer keyboard goes. Four states — silent,
+        // muted, a recording takeover, or the route the resolution picked
+        // (selection or a pin) — mirroring the input panel's wording.
+        let keys_text = {
+            let project = self.project();
+            let doc = &project.graph;
+            match doc.computer_keyboard() {
+                Some(vk) => {
+                    let live = doc.keyboard_live_routes(vk, self.vk_audition_target);
+                    if live.muted {
+                        "none (muted)".to_string()
+                    } else if !live.tracks.is_empty() {
+                        let list = live
+                            .tracks
+                            .iter()
+                            .map(|t| format!("T{}", t + 1))
+                            .collect::<Vec<_>>()
+                            .join(" ");
+                        format!("{list} rec")
+                    } else if live.nodes.is_empty() {
+                        "none".to_string()
+                    } else {
+                        let mut tracks: Vec<usize> = live
+                            .nodes
+                            .iter()
+                            .filter_map(|id| doc.node_by_id(*id).map(NodeDoc::track))
+                            .map(|track| track + 1)
+                            .collect();
+                        tracks.sort_unstable();
+                        tracks.dedup();
+                        let list = tracks
+                            .iter()
+                            .map(|t| format!("T{t}"))
+                            .collect::<Vec<_>>()
+                            .join(" ");
+                        format!(
+                            "{list} ({})",
+                            if live.pinned { "pinned" } else { "selection" }
+                        )
+                    }
+                }
+                None => "none".to_string(),
             }
-            if !self.vk_targets.is_empty() {
-                let mut tracks: Vec<usize> = self
-                    .vk_targets
-                    .iter()
-                    .filter_map(|doc| self.project().graph.node_by_id(*doc).map(NodeDoc::track))
-                    .map(|track| track + 1)
-                    .collect();
-                tracks.sort_unstable();
-                tracks.dedup();
-                let list = tracks
-                    .iter()
-                    .map(|t| format!("T{t}"))
-                    .collect::<Vec<_>>()
-                    .join(" ");
-                parts.push(format!("{} synth(s) {list}", self.vk_targets.len()));
-            }
-            parts.join(" · ")
         };
         // Status message (disappears automatically after the timeout). This
         // used to be `take_if(.. elapsed() < TTL)`, which *consumed* the
