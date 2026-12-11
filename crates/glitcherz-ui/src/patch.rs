@@ -4632,33 +4632,42 @@ pub fn show(ui: &mut egui::Ui, state: &mut PatchState, deps: PatchDeps<'_>) -> V
     // the patch selection. It is drawn as a **ghost** (dashed, half alpha, no
     // hit-testing) so "structure is the truth" still holds visually without
     // turning every click into a document edit.
-    if let Some(vk) = doc.computer_keyboard() {
+    //
+    // One ghost per input node, computer keyboard or hardware port: the edge is
+    // the same promise in both cases, and leaving a hardware node without one
+    // made "which synth is this controller on?" a question only the status bar
+    // could answer.
+    for node in &doc.nodes {
+        if !node.is_keyboard() {
+            continue;
+        }
+        let vk = node.node_id();
         let live = doc.keyboard_live_routes(vk, state.audition_target);
-        if !live.pinned
-            && !live.muted
-            && !live.is_silent()
-            && let Some(&target) = live.nodes.first()
-        {
-            let ghost = CableDoc {
-                kind: CableKind::Midi,
-                from: PortRef::Node(vk),
-                to: PortRef::Node(target),
-                param: AutoParam::default(),
-                in_port: 0,
-                map: None,
-            };
-            if let Some(bez) = state.cable_controls_with_offset(rect.min, &ghost, &deps, 0.0) {
-                let points = bezier_points(bez, CABLE_DASH_SAMPLES);
-                let mut shapes = Vec::new();
-                egui::Shape::dashed_line_many(
-                    &points,
-                    egui::Stroke::new(1.6, cable_color(CableKind::Midi).gamma_multiply(0.55)),
-                    CABLE_DASH_LENGTH,
-                    CABLE_DASH_GAP,
-                    &mut shapes,
-                );
-                painter.extend(shapes);
-            }
+        if live.pinned || live.muted || live.is_silent() {
+            continue;
+        }
+        let Some(&target) = live.nodes.first() else {
+            continue;
+        };
+        let ghost = CableDoc {
+            kind: CableKind::Midi,
+            from: PortRef::Node(vk),
+            to: PortRef::Node(target),
+            param: AutoParam::default(),
+            in_port: 0,
+            map: None,
+        };
+        if let Some(bez) = state.cable_controls_with_offset(rect.min, &ghost, &deps, 0.0) {
+            let points = bezier_points(bez, CABLE_DASH_SAMPLES);
+            let mut shapes = Vec::new();
+            egui::Shape::dashed_line_many(
+                &points,
+                egui::Stroke::new(1.6, cable_color(CableKind::Midi).gamma_multiply(0.55)),
+                CABLE_DASH_LENGTH,
+                CABLE_DASH_GAP,
+                &mut shapes,
+            );
+            painter.extend(shapes);
         }
     }
 

@@ -224,7 +224,11 @@ impl GlitcherZApp {
         // nothing selected (fresh document, click on empty canvas) falls back
         // to the first track's instrument, so the keyboard is never dead for a
         // reason the patch does not show. D8: a retarget waits for the chord to
-        // end — switching mid-note would cut the sounding voices.
+        // end — switching mid-note would cut the sounding voices. A controller
+        // holding keys counts too: the hub defers the same way, and keeping the
+        // *display* on the old route is what makes the two sources behave
+        // identically.
+        let sounding = !self.held_notes.is_empty() || self.midi_hub.held_notes() > 0;
         let desired = self.patch_state.audition_target.or_else(|| {
             // Nothing selected yet: the track being edited stands in, then
             // Track 1 — the keyboard must never be dead for an invisible
@@ -235,7 +239,7 @@ impl GlitcherZApp {
                 .or_else(|| graph.instrument_of_track(0))
                 .map(NodeDoc::node_id)
         });
-        if self.held_notes.is_empty() || self.vk_audition_target.is_none() {
+        if !sounding || self.vk_audition_target.is_none() {
             self.vk_audition_target = desired;
         }
         let selection = self.vk_audition_target;

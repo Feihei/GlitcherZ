@@ -58,6 +58,11 @@ struct PortRoute {
     /// because [`NoteEvent`] carries no channel — a note held on any channel is
     /// held, which is also how the engine hears it downstream.
     held: [bool; 128],
+    /// A route that arrived while notes were sounding. Applied when the last
+    /// key comes up (F-064 D8), so clicking another synth mid-chord moves the
+    /// *next* note instead of splitting the held chord across two instruments.
+    /// Muting is not deferred: it has to cut what is sounding right away.
+    pending: Option<Vec<MidiTarget>>,
 }
 
 impl PortRoute {
@@ -65,6 +70,7 @@ impl PortRoute {
         Self {
             targets,
             held: [false; 128],
+            pending: None,
         }
     }
 
@@ -85,6 +91,22 @@ impl PortRoute {
         }
     }
 
+    /// Hands a waiting route over once nothing is held.
+    ///
+    /// Called *after* the current message has been delivered: a note-off that
+    /// empties the table must go to the targets it was played on, not to the
+    /// route that is waiting to take over.
+    fn apply_pending(&mut self) {
+        let Some(next) = self.pending.take() else {
+            return;
+        };
+        if self.held.iter().any(|on| *on) {
+            self.pending = Some(next);
+            return;
+        }
+        self.targets = next;
+    }
+
     /// Sends a note-off for every held pitch to the **current** targets, then
     /// clears the table. Returns how many pitches were released.
     ///
@@ -103,22 +125,41 @@ impl PortRoute {
             released += 1;
         }
         self.held = [false; 128];
+        self.pending = None;
         released
     }
 
-    /// Replaces the destination list, releasing held notes first. Returns how
-    /// many pitches had to be released.
+    /// Replaces the destination list. Returns how many pitches had to be
+    /// released **now**.
     ///
-    /// The same list is a no-op — [`MidiInputHub::set_bindings`] republishes
-    /// every frame, and re-releasing there would cut every note the moment the
-    /// document re-resolves to the same route.
+    /// Three cases, and the difference matters musically:
+    ///
+    /// * the same list — nothing happens ( [`MidiInputHub::set_bindings`]
+    ///   republishes every frame; re-releasing there would cut every note);
+    /// * a route that becomes **empty** (muted, target removed) — release at
+    ///   once, since nothing else will ever send those note-offs;
+    /// * a route that moves from A to B — **wait** for the last key to come up,
+    ///   the same rule the computer keyboard follows (D8). Cutting a held
+    ///   chord because the user clicked another synth is worse than making them
+    ///   lift their hands first.
     fn retarget(&mut self, next: Vec<MidiTarget>, sender: &CommandSender) -> usize {
         if self.targets == next {
+            self.pending = None;
             return 0;
         }
-        let released = self.release(sender);
+        if next.is_empty() {
+            let released = self.release(sender);
+            self.targets = next;
+            self.pending = None;
+            return released;
+        }
+        if self.held.iter().any(|on| *on) {
+            self.pending = Some(next);
+            return 0;
+        }
         self.targets = next;
-        released
+        self.pending = None;
+        0
     }
 }
 
@@ -243,6 +284,29 @@ impl MidiInputHub {
         self.stats.clone()
     }
 
+    /// Pitches currently sounding on any open port.
+    ///
+    /// The UI defers a route change while this is non-zero (F-064 D8), the same
+    /// way it does for a chord held on the computer keyboard: a controller
+    /// holding notes must not have its destination switched out from under it.
+    /// [`PortRoute::retarget`] enforces the same rule on its own, so a caller
+    /// that skips the check still cannot cut a held chord — this is what lets
+    /// the *display* stay honest, too.
+    pub fn held_notes(&self) -> usize {
+        self.open
+            .iter()
+            .map(|open| {
+                open.route
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .held
+                    .iter()
+                    .filter(|on| **on)
+                    .count()
+            })
+            .sum()
+    }
+
     /// Applies the desired `(port, targets)` binding list: opens ports that
     /// appeared, drops ports that left the list (or vanished from the backend),
     /// and republishes the target list of the ports that stay.
@@ -359,6 +423,14 @@ impl MidiInputHub {
                     if !deliver(&cb_sender, *target, parsed) {
                         stats.dropped.fetch_add(1, Ordering::Relaxed);
                     }
+                }
+                // A route that arrived mid-chord takes over only now, after the
+                // note-off went to the instrument that was actually playing.
+                if matches!(parsed, ParsedEvent::Note(NoteEvent::Off { .. })) {
+                    cb_route
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .apply_pending();
                 }
             },
             (),
@@ -647,15 +719,49 @@ mod tests {
         assert_eq!(route.release(&tx), 1, "the note is still held");
     }
 
+    /// F-064 D8: moving the route mid-chord is deferred, exactly like the
+    /// computer keyboard. Clicking another synth must not cut a held chord in
+    /// half — the next note takes the new route, the ringing ones finish where
+    /// they started.
     #[test]
-    fn rerouting_releases_to_every_old_target_first() {
+    fn a_retarget_waits_for_the_last_key() {
+        let (tx, mut rx) = sender();
+        let mut route = PortRoute::new(vec![MidiTarget::Node(3)]);
+        route.track(ParsedEvent::Note(NoteEvent::On {
+            note: 60,
+            velocity: 1.0,
+        }));
+        assert_eq!(route.retarget(vec![MidiTarget::Node(9)], &tx), 0);
+        assert!(
+            rx.pop().is_err(),
+            "a retarget mid-chord must not send a note-off"
+        );
+        assert_eq!(
+            route.targets,
+            vec![MidiTarget::Node(3)],
+            "the route stays where the held note was played"
+        );
+        route.track(ParsedEvent::Note(NoteEvent::Off { note: 60 }));
+        route.apply_pending();
+        assert_eq!(
+            route.targets,
+            vec![MidiTarget::Node(9)],
+            "the last key coming up hands the route over"
+        );
+    }
+
+    /// Muting is not deferred: an empty route releases what is sounding at
+    /// once, to every instrument that was playing it. Nothing else would ever
+    /// send those note-offs.
+    #[test]
+    fn muting_releases_every_old_target_at_once() {
         let (tx, mut rx) = sender();
         let mut route = PortRoute::new(vec![MidiTarget::Node(3), MidiTarget::Track(1)]);
         route.track(ParsedEvent::Note(NoteEvent::On {
             note: 55,
             velocity: 1.0,
         }));
-        assert_eq!(route.retarget(vec![MidiTarget::Node(9)], &tx), 1);
+        assert_eq!(route.retarget(Vec::new(), &tx), 1);
         let mut node_offs = 0;
         let mut track_offs = 0;
         while let Ok(cmd) = rx.pop() {
@@ -674,7 +780,7 @@ mod tests {
             }
         }
         assert_eq!((node_offs, track_offs), (1, 1), "both old targets hear it");
-        assert_eq!(route.targets, vec![MidiTarget::Node(9)]);
+        assert!(route.targets.is_empty());
         assert_eq!(route.release(&tx), 0, "the table was cleared on release");
     }
 
