@@ -15,7 +15,7 @@
 - **录音与 headless I/O**：录音、导出、Preferences、CLI、MCP
 - **框架升级与 gotchas**：依赖版本契约、egui 升级、跨平台构建
 - **系列实施补记与交互打磨**：2026-11-11 自 plan.md 归位的系列记录、I 系列
-- **特性 ID 注册表**：`F-001`–`F-064`（新特性先登记再实现）
+- **特性 ID 注册表**：`F-001`–`F-065`（新特性先登记再实现）
 
 ## 特性 ID 注册表
 
@@ -87,6 +87,7 @@
 | F-062 | 插件编辑器接入 `egui::EmbeddedView`（几何/可见性交给 egui，Win32 region 裁剪，macOS `NSView` 容器，Linux X11 子窗口 + SHAPE，宿主层按平台握手） | PLUG / UI | `embedded-view.md` | M1–M4 ✅（macOS / Linux 仅编译验证） |
 | F-063 | 任意轨道 / 通道删除（timeline 轨道头 ×、mixer 通道条 ×；引擎复用 reorder 的 `apply_document` 重建路径，后方索引与 sequencer clip 表重编号） | EDIT / MIX / UI | `track-channel-removal.md` | ✅ |
 | F-064 | 键盘输入节点路由（source / route 正交：`follow` 跟随选中 + 显式连线 = pin + 正交 `muted` 开关；隐式路由不写文档、只画虚线 ghost；录音接管优先；`Device` 与 `Computer` 同权，hub `PortRoute` held 表负责 retarget / 关端口补 Off） | PATCH / UI / ENGINE | `keyboard-input.md` | M1–M4 ✅ |
+| F-065 | patch 里的逐轨 / 逐通道删除（Timeline 节点每个 outlet 行、Mixer 节点每个 inlet 行各一个 `×`，分别转发 F-063 的 `remove_*` / `mixer_remove_channel`；节点本身不加删除徽章） | PATCH / EDIT / MIX / UI | `patch-track-channel-removal.md` | ✅ |
 
 > 无独立 spec 的历史条目（transport / 文件管理 U2 / U10 / U14 / I 系列 / B2 / W3a–c 等）保留字母别名，不做回溯编号；新特性一律先写 spec 再领号。
 
@@ -2141,4 +2142,15 @@ plan.md 此后只保留未完成项与活跃系列；下列系列的实施记录
 - **mixer 通道**：`mixer_remove_channel(mixer_doc, index)`——占用检查按 index；`channel == index` 的自动化线删除、`> index` 重编号；被删通道驱动的控制轨 `clear_auto_route`；引擎重建让音频连线与通道参数落位。`- Ch` 与 patch 的 `- Ch` 走 `mixer_remove_last_channel` 委托。
 - **UI**：timeline 轨道头名字格右侧小 `×`（与名字格共享 HEADER_WIDTH 足迹，重命名编辑态不显示）→ `TimelineAction::RemoveTrack { lane, track }`；mixer 通道条 S/M 旁加 `×`（删除被拒时沿用占用/下限提示）。**旧的 remove-last / remove-selected 按钮整体移除**（工具栏 `- MIDI` / `- Curve` / `- Audio`、mixer `- Ch`、patch 节点 `- MIDI` / `- Curve` / `- Audio` / `- Slot`）：`+` 保留，删除只留每条轨/通道自己的 `×`；对应 `RemoveLast*` / `RemoveControlTrack` / `RemoveMixerSlot` action 与三个 remove-last 委托函数一并删除，协议测试改为断言单按钮行。
 - **应用层索引**：选中轨 / roll context / 时间轴选择 / `edit_selection` 快照跟随重编号，落在被删轨的成员丢弃（context 含被删轨成员则 `edit_clip = None`）——与 reorder 的 remap 同构。
+- **门禁**：`cargo fmt` / `cargo clippy --workspace --all-targets -D warnings` / `cargo test --workspace`（见提交记录）。
+
+#### patch 的逐轨 / 逐通道删除（F-065，2026-12-11 交付）
+
+- **判决来源**：用户指出 timeline 轨道头与 mixer 通道条都已有各自的 `×`，而这两批对象在 patch 里的表现形式——Timeline 节点的每行 outlet、Mixer 节点的每行 inlet——没有删除入口。这是 F-063 D5「删除只留在东西自己身上」漏掉的那半个视图。
+- **一开始做反了**：第一版在**每个节点框的标题带右端**加了 `×`（删整个节点），用户当即纠正——要的是**删一行**（一条轨 / 一个通道），不是删盒子。节点级徽章整段回退，`keyboard_mute_badge_rect` 恢复原位（不再为 `×` 让位）。
+- **零新增删除路径**：Timeline 行发 `PatchAction::RemoveTrack { kind, index }` → `remove_midi_track` / `remove_control_track_at` / `remove_audio_track`；Mixer 行发 `PatchAction::RemoveMixerChannel { node, channel }` → `mixer_remove_channel`。F-063 的文档重排、`apply_document` 重建、sequencer clip 补发、占用 / 下限拒绝与状态栏提示全部沿用（D5：徽章不自己判拒绝条件）。
+- **Timeline 行**：`[×] [轨名] ●`——`×` 挂在**盒左边缘**内一格，从端口点只取行高，所以每一行的 `×` 排成一列（用户指定「放最左边」）；与右对齐贴端口点的 caption 之间隔着整段空白。与 caption 同档 `PORT_NAME_MIN_ZOOM`（0.6）显示。
+- **Mixer 行**：`[fader] [M] [S] [×]`——`ChannelStripCells` 的 `delete` 由 `strip.right()` 反推（占整行最右，用户指定「放最右边」），`solo` / `mute` 依次左移，fader 仍占左侧剩余宽度。
+- **共用绘制**：`row_delete_chip` 取代原 `node_delete_badge`——`ui.interact` 在画布之后（press 即删，不启动拖动），常驻中性灰、hover 转危险红，尺寸沿用 `title_badge_size`（12–26 px）。
+- **测试**：`timeline_row_delete_clears_the_caption_and_the_port`（5 档 zoom × 6 行：不压 caption、不出框、居行、可点）、`channel_strip_leaves_room_for_the_delete_chip`、`mixer_channel_strips_clear_the_ports_at_any_zoom`（加 `delete` 单元）。
 - **门禁**：`cargo fmt` / `cargo clippy --workspace --all-targets -D warnings` / `cargo test --workspace`（见提交记录）。

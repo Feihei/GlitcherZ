@@ -945,6 +945,16 @@ pub enum PatchAction {
     /// Mixer node body: append a channel (D21). The document node id comes
     /// from the box the button was drawn on.
     AddMixerSlot(u64),
+    /// F-065: remove one track from the timeline box — the row-level ×, the
+    /// patch counterpart of the timeline header's × (F-063 D5). `index` is the
+    /// live track index; the app forwards to the same `remove_*` path the
+    /// arrangement view uses, so the document remap and the engine rebuild stay
+    /// in one implementation.
+    RemoveTrack { kind: TrackKind, index: usize },
+    /// F-065: remove one channel from a mixer box — the row-level ×, forwarding
+    /// to `mixer_remove_channel` (which owns the occupancy and minimum-count
+    /// rejection plus the automation-line renumbering).
+    RemoveMixerChannel { node: u64, channel: u8 },
     /// Inline parameter slider changed on a node body (G5 spec §7): the
     /// value is delivered through the non-rebuilding `set_node_param`
     /// path by the glue.
@@ -1273,16 +1283,37 @@ fn action_button(ui: &mut egui::Ui, rect: Rect, z: f32, action: &NodeAction) -> 
     action.enabled && resp.clicked()
 }
 
+/// Side of a small intra-node badge / chip (the keyboard's mute badge, the
+/// per-track and per-channel ×): clamped to stay clickable when zoomed out and
+/// to stay inside its row when zoomed in.
+fn title_badge_size(zoom: f32) -> f32 {
+    (18.0 * zoom).clamp(12.0, 26.0)
+}
+
 /// F-064 D5: where the mute badge sits on a keyboard node — the title band's
 /// right end, clamped to stay clickable when zoomed out and to clear the key
 /// strip when zoomed in.
 fn keyboard_mute_badge_rect(r: Rect, zoom: f32) -> Rect {
-    let size = (18.0 * zoom).clamp(12.0, 26.0);
+    let size = title_badge_size(zoom);
     Rect::from_center_size(
         Pos2::new(
             r.right() - size * 0.75,
             r.top() + (NODE_TITLE_BAND * 0.5 * zoom).max(size * 0.5),
         ),
+        Vec2::splat(size),
+    )
+}
+
+/// F-065: the × that removes **one timeline track**, at the left end of that
+/// track's outlet row. `port_pos` is the outlet dot on the box's right edge,
+/// which fixes the row's height; the chip itself hangs off the box's left
+/// edge, one gap in, so every row's × lines up in one column — the same
+/// reading order as the arrangement's headers (`×` then the name) and far
+/// away from the port dot the cable drags from.
+fn timeline_row_delete_rect(node_left: f32, port_pos: Pos2, zoom: f32) -> Rect {
+    let size = title_badge_size(zoom);
+    Rect::from_center_size(
+        Pos2::new(node_left + ROW_DELETE_GAP * zoom + size * 0.5, port_pos.y),
         Vec2::splat(size),
     )
 }
@@ -1343,6 +1374,53 @@ fn keyboard_mute_badge(ui: &mut egui::Ui, node: u64, r: Rect, z: f32, muted: boo
         } else {
             "Mute keyboard (keeps the route, stops dispatching)"
         })
+        .clicked()
+}
+
+/// F-065: one row-level × chip — the patch counterpart of the timeline
+/// header's and the mixer strip's × (F-063 D5: deletion lives on the thing
+/// itself, one entry per track / channel, never one per node). Hand-painted
+/// like every other in-node control, so it scales with the zoom instead of
+/// falling back to egui's 18 pt minimum and painting over its row.
+///
+/// Hit-tested after the canvas, so a press on the chip removes the row
+/// instead of starting a node drag. Returns `true` on a click.
+fn row_delete_chip(ui: &mut egui::Ui, rect: Rect, z: f32, id: egui::Id, hover: &str) -> bool {
+    let resp = ui.interact(rect, id, Sense::click());
+    let hot = resp.hovered();
+    // Danger tint on hover only: a permanent red × on every row would read as
+    // an error state rather than an affordance.
+    let (fill, stroke, text) = if hot {
+        (
+            Color32::from_rgb(96, 46, 42),
+            Color32::from_rgb(226, 120, 100),
+            Color32::from_rgb(250, 190, 180),
+        )
+    } else {
+        (
+            Color32::from_gray(42),
+            Color32::from_gray(70),
+            Color32::from_gray(150),
+        )
+    };
+    let r = rect.shrink(0.5 * z);
+    let painter = ui.painter().with_clip_rect(r);
+    painter.rect_filled(r, 2.0 * z, fill);
+    painter.rect_stroke(
+        r,
+        2.0 * z,
+        Stroke::new(1.0, stroke),
+        egui::StrokeKind::Inside,
+    );
+    painter.text(
+        r.center(),
+        egui::Align2::CENTER_CENTER,
+        "×",
+        FontId::proportional((10.0 * z).clamp(8.0, 14.0)),
+        text,
+    );
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(hover)
         .clicked()
 }
 
@@ -1710,6 +1788,8 @@ const PORT_SPACING: f32 = 30.0;
 /// Title band at the top of a node box. Ports and inline rows are measured
 /// from below it, so a port dot never lands on the label.
 const NODE_TITLE_BAND: f32 = 24.0;
+/// Gap between a row's caption and the × that ends it (F-065), graph space.
+const ROW_DELETE_GAP: f32 = 4.0;
 /// Dedicated row at the **bottom** of a controllable node's box that hosts
 /// the aggregated curve inlet (F-044). Kept tall enough that the yellow
 /// socket never touches the structural rings, the mixer channel ports or the
@@ -2180,31 +2260,41 @@ fn channel_strip_rect(port: Pos2, node: Rect, z: f32) -> Rect {
     )
 }
 
-/// Cells inside one channel strip: the fader rail and the two toggles, laid
-/// out right-to-left so the fader takes whatever width is left.
+/// Cells inside one channel strip: the fader rail, the two toggles and the
+/// delete chip, laid out right-to-left (the × finishes the row).
 struct ChannelStripCells {
     rail: Rect,
     mute: Rect,
     solo: Rect,
+    /// F-065: the × that removes this channel — outermost on the right, past
+    /// `S`, so the destructive press ends the row instead of sitting between
+    /// two fader-adjacent controls.
+    delete: Rect,
 }
 
 fn channel_strip_cells(strip: Rect, z: f32) -> ChannelStripCells {
     let chip = CHANNEL_TOGGLE_W * z;
     let gap = CHANNEL_TOGGLE_GAP * z;
     let pad = 2.0 * z;
-    // `S` is the outermost chip: solo is the rarer, more destructive press,
-    // so it does not sit in the middle where a slip would hit it.
-    let solo = Rect::from_min_max(
+    // F-065: the × closes the row (the patch's copy of the console strip's
+    // button, so it reads the same way left-to-right: fader, S, M, ×).
+    let delete = Rect::from_min_max(
         Pos2::new(strip.right() - chip, strip.top() + pad),
         Pos2::new(strip.right(), strip.bottom() - pad),
     );
+    let solo = delete.translate(Vec2::new(-(chip + gap), 0.0));
     let mute = solo.translate(Vec2::new(-(chip + gap), 0.0));
     let mid = strip.center().y;
     let rail = Rect::from_min_max(
         Pos2::new(strip.left(), mid - 1.5 * z),
         Pos2::new(mute.left() - 5.0 * z, mid + 1.5 * z),
     );
-    ChannelStripCells { rail, mute, solo }
+    ChannelStripCells {
+        rail,
+        mute,
+        solo,
+        delete,
+    }
 }
 
 /// Paints one `M` / `S` toggle chip and reports a click. Same hand-painted
@@ -5379,6 +5469,21 @@ pub fn show(ui: &mut egui::Ui, state: &mut PatchState, deps: PatchDeps<'_>) -> V
             };
             let strip = channel_strip_rect(port_pos, r, z);
             let cells = channel_strip_cells(strip, z);
+            // F-065: the channel's own × — the patch's copy of the console
+            // strip's button (F-063), forwarding to `mixer_remove_channel`, so
+            // the occupancy and minimum-channel checks stay in one place.
+            if row_delete_chip(
+                ui,
+                cells.delete,
+                z,
+                ui.scope_id().with(("mixer_channel_delete", doc_id, port)),
+                "Delete this channel (a cable on it, or the minimum count, blocks it)",
+            ) {
+                actions.push(PatchAction::RemoveMixerChannel {
+                    node: doc_id,
+                    channel: port,
+                });
+            }
             let gain_min = *crate::TRACK_GAIN_RANGE.start();
             let gain_max = *crate::TRACK_GAIN_RANGE.end();
             draw_fader_rail(
@@ -5720,6 +5825,38 @@ pub fn show(ui: &mut egui::Ui, state: &mut PatchState, deps: PatchDeps<'_>) -> V
                 .input(|i| i.pointer.any_click() || i.key_pressed(egui::Key::Escape))
         {
             state.pending_input_menu = None;
+        }
+    }
+
+    // ---- F-065: one × per timeline track ----
+    // The timeline box is the "thing itself" for tracks (F-063 D5), so each
+    // outlet row starts with its own × — removing that track, not the box.
+    // The chip hangs off the box's left edge (one column for every row), well
+    // clear of the caption on the right and of the port dot the cable drags
+    // from. Same zoom gate as the captions: below it the rows are illegible.
+    if state.zoom >= PORT_NAME_MIN_ZOOM
+        && let Some(tr) = state.screen_rect(rect.min, PatchId::Timeline, &deps)
+        && tr.intersects(rect)
+    {
+        for (port, p) in state.out_ports_screen(rect.min, PatchId::Timeline, &deps) {
+            let (kind, track) = match timeline_port_kind(port, deps.track_count, deps.auto_count) {
+                TimelinePort::Midi(t) => (TrackKind::Midi, t),
+                TimelinePort::Auto(i) => (TrackKind::Curve, i),
+                TimelinePort::Audio(i) => (TrackKind::Audio, i),
+            };
+            let chip = timeline_row_delete_rect(tr.left(), p, state.zoom);
+            if !chip.intersects(rect) {
+                continue;
+            }
+            if row_delete_chip(
+                ui,
+                chip,
+                state.zoom,
+                ui.scope_id().with(("timeline_track_delete", port)),
+                "Delete this track (its clips go too)",
+            ) {
+                actions.push(PatchAction::RemoveTrack { kind, index: track });
+            }
         }
     }
 
@@ -8489,10 +8626,12 @@ mod tests {
                     cells.rail.width() > 1.0,
                     "port {port} at zoom {z}: no fader"
                 );
+                // F-065: the × closes the strip, past `S`.
+                assert!(cells.delete.right() <= strip.right() + 0.01);
+                assert!(cells.solo.right() <= cells.delete.left() + 0.01);
                 assert!(cells.rail.right() < cells.mute.left());
                 assert!(cells.mute.right() < cells.solo.left() + 0.01);
-                assert!(cells.solo.right() <= strip.right() + 0.01);
-                for cell in [cells.rail, cells.mute, cells.solo] {
+                for cell in [cells.delete, cells.rail, cells.mute, cells.solo] {
                     assert!(
                         cell.top() >= strip.top() - 0.01 && cell.bottom() <= strip.bottom() + 0.01
                     );
@@ -8835,6 +8974,72 @@ mod tests {
                 badge.left() >= node.center().x,
                 "on the right half of the title band at zoom {zoom}"
             );
+        }
+    }
+
+    /// F-065: the timeline's per-track × sits just left of that row's caption,
+    /// inside the box and clear of the outlet dot the cable drags from.
+    #[test]
+    fn timeline_row_delete_clears_the_caption_and_the_port() {
+        let base = timeline_size(3, 2, 1);
+        for zoom in [0.6, 0.8, 1.0, 2.0, 3.0] {
+            let node = Rect::from_min_size(Pos2::new(20.0, 40.0), base * zoom);
+            for row in 0..6 {
+                let port = Pos2::new(node.right(), node.top() + (60.0 + row as f32 * 26.0) * zoom);
+                let chip = timeline_row_delete_rect(node.left(), port, zoom);
+                let caption_left = port.x - (PORT_NAME_GAP + PORT_NAME_WIDTH) * zoom;
+                assert!(
+                    chip.right() <= caption_left,
+                    "row {row} at zoom {zoom}: × overlaps the caption ({chip:?})"
+                );
+                // F-065: the chip hugs the box's left edge, so every row lines
+                // up in one column.
+                assert!(
+                    chip.left() >= node.left()
+                        && chip.left() <= node.left() + ROW_DELETE_GAP * zoom + 0.01,
+                    "row {row} at zoom {zoom}: × is not at the left edge"
+                );
+                assert!(
+                    (chip.center().y - port.y).abs() < 0.01,
+                    "row {row} at zoom {zoom}: × is off its row"
+                );
+                assert!(
+                    chip.width() >= 11.0,
+                    "row {row} at zoom {zoom}: too small to click"
+                );
+            }
+        }
+    }
+
+    /// F-065: the mixer strip's × closes the row, past `S`; the fader keeps the
+    /// middle — nothing overlaps and the rail stays draggable.
+    #[test]
+    fn channel_strip_leaves_room_for_the_delete_chip() {
+        let strip = Rect::from_min_size(Pos2::new(100.0, 200.0), Vec2::new(120.0, 22.0));
+        for zoom in [0.6, 1.0, 2.0] {
+            let strip = Rect::from_min_size(
+                strip.min,
+                Vec2::new(120.0 * zoom, CHANNEL_STRIP_HEIGHT * zoom),
+            );
+            let cells = channel_strip_cells(strip, zoom);
+            assert!(
+                cells.delete.right() <= strip.right() + 0.01,
+                "× at the right end at zoom {zoom}"
+            );
+            assert!(
+                cells.solo.right() <= cells.delete.left() + 0.01,
+                "S sits left of the × at zoom {zoom}: {:?} vs {:?}",
+                cells.solo,
+                cells.delete
+            );
+            assert!(cells.rail.width() > 1.0, "fader survives at zoom {zoom}");
+            assert!(cells.rail.right() < cells.mute.left());
+            for cell in [cells.delete, cells.rail, cells.mute, cells.solo] {
+                assert!(
+                    cell.top() >= strip.top() - 0.01 && cell.bottom() <= strip.bottom() + 0.01,
+                    "cell leaves the strip at zoom {zoom}"
+                );
+            }
         }
     }
 

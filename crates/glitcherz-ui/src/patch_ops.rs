@@ -382,6 +382,17 @@ impl GlitcherZApp {
                 patch::PatchAction::AddMixerSlot(mixer_doc) => {
                     self.mixer_add_channel(mixer_doc);
                 }
+                // F-065: the patch's row-level × forwards to the very same
+                // removal paths the arrangement header and the console strip
+                // use — document remap, engine rebuild and undo come along.
+                patch::PatchAction::RemoveTrack { kind, index } => match kind {
+                    TrackKind::Midi => self.remove_midi_track(index),
+                    TrackKind::Curve => self.remove_control_track_at(index),
+                    TrackKind::Audio => self.remove_audio_track(index),
+                },
+                patch::PatchAction::RemoveMixerChannel { node, channel } => {
+                    self.mixer_remove_channel(node, channel as usize);
+                }
                 patch::PatchAction::SetInlineParam { node, param, value } => {
                     self.apply_inline_param(node, param, value);
                 }
