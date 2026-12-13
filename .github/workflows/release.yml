@@ -148,6 +148,9 @@ jobs:
           chmod +x "$app/Contents/MacOS/glitcherz"
           cp README.md THIRD-PARTY-NOTICES.md "$app/Contents/Resources/"
           cp docs/manual.md docs/shortcuts.md docs/project-files.md "$app/Contents/Resources/"
+          # Finder / Dock icon. `with_icon()` in glitcherz-ui cannot reach the
+          # macOS app icon, so the .icns in the bundle is the one that shows up.
+          cp assets/app-icon/glitcherz.icns "$app/Contents/Resources/GlitcherZ.icns"
           # Apple version strings only take numeric components; the tag may
           # carry a pre-release suffix (0.1.0-preview.1 -> 0.1.0).
           short="${VERSION#v}"
@@ -161,6 +164,7 @@ jobs:
             <key>CFBundleDisplayName</key><string>GlitcherZ</string>
             <key>CFBundleIdentifier</key><string>app.glitcherz.GlitcherZ</string>
             <key>CFBundleExecutable</key><string>glitcherz</string>
+            <key>CFBundleIconFile</key><string>GlitcherZ</string>
             <key>CFBundlePackageType</key><string>APPL</string>
             <key>CFBundleShortVersionString</key><string>${short}</string>
             <key>CFBundleVersion</key><string>${short}</string>

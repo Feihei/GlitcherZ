@@ -3174,7 +3174,8 @@ pub fn run(engine: AudioEngine, config: UiConfig) -> eframe::Result<()> {
         viewport: egui::ViewportBuilder::default()
             .with_title("GlitcherZ")
             .with_inner_size([920.0, 760.0])
-            .with_min_inner_size([760.0, 560.0]),
+            .with_min_inner_size([760.0, 560.0])
+            .with_icon(window_icon()),
         ..Default::default()
     };
     eframe::run_native(
@@ -3182,6 +3183,21 @@ pub fn run(engine: AudioEngine, config: UiConfig) -> eframe::Result<()> {
         native_options,
         Box::new(move |cc| Ok(Box::new(GlitcherZApp::new(cc, engine, config)))),
     )
+}
+
+/// Window, taskbar and alt-tab icon, embedded as straight-alpha RGBA so no image
+/// decoder is needed at runtime. Regenerate the blob with
+/// `assets/app-icon/build_icons.py`; macOS takes the `.icns` from the app bundle
+/// instead, so this path only feeds winit's window icon.
+fn window_icon() -> egui::IconData {
+    const SIZE: u32 = 64;
+    const RGBA: &[u8] = include_bytes!("../../../assets/app-icon/window-icon-64.rgba");
+    debug_assert_eq!(RGBA.len(), (SIZE * SIZE * 4) as usize);
+    egui::IconData {
+        rgba: RGBA.to_vec(),
+        width: SIZE,
+        height: SIZE,
+    }
 }
 
 #[cfg(test)]
