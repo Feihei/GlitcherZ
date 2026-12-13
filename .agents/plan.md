@@ -15,7 +15,7 @@
 9. ✅ CLAP 插件宿主（先于 VST3，API 更简洁）
 10. ✅ VST3 插件宿主（乐器/效果器已集成进 model/UI）
 
-## 当前状态（2026-12-08）
+## 当前状态（2026-12-13）
 
 路线图 1–10 全部落地；基础功能、节点图、MIDI 编辑、插件宿主、可用性（U 系列）、录音（R 系列）、内建效果器（E 系列）、声源扩展（Y / Z / B 系列）与交互打磨（I 系列）均已交付。已完成系列的设计与实现位置见下方「历史系列索引」——本文件不再逐项记录它们的实施细节。
 
@@ -39,9 +39,10 @@
 - [x] **Modulator（F-052，2026-11-29 交付）**：Z0 Ring Mod 升级为 Ring/AM 合一的 `Modulator`（`depth` 连续覆盖两端），serde alias `ring_mod` 保旧工程；**不做**五合一综合 modulator 节点（ring/AM 与 FM/phase/vocoder 状态与参数集异构；FM/phase 若做须另立项）——见 `spec/modulator.md`。
 - [x] **Modulator FM/PM（F-053，2026-11-29 交付）**：F-052 排除的 FM / PM 并入 Modulator（`mode` 三档：Ring/AM / FM / PM），物理实现 = 调制延迟线（`ModDelayLine` 复用），FM 用泄漏积分器（τ 250 ms，勘误：取代 DC blocker + 纯积分）；`depth` 跨模式复用为延迟摆幅；mode 0 与 F-052 逐样本一致（零回归）——见 `spec/modulator-fm-pm.md`。
 - [x] **Patch 内联选项按钮（F-054，2026-11-29 交付）**：patch 视图 inline 行的 enum 槽渲染为横向按钮排（mode 三按钮）、bool 槽渲染为 Off/On 按钮，`stereo_link` / `sidechain` 补 inline flag 上节点；点击走既有 `SetInlineParam` 路径（undo 与 Inspector 自动一致）——见 `spec/inline-option-buttons.md`。
-- [ ] **egui 0.38 升级（V1 已交付 2026-12-10；V2 = F-062 进行中）**：0.37 → 0.38 的 API 破坏面在本仓库约等于零（`ColorImage` / `compact_menu_style` 全仓未用；`CollapsingHeader` 改收 atoms，`&str`/`String` 由 `IntoAtoms` 覆盖；feature 名一个没变；MSRV 仍是 1.95），工作量集中在**视觉回归**——`Grid` 默认带 `cell_margin` 内边距与斑马纹（16 处）、单行 `TextEdit` 默认垂直居中。真正值钱的是 `egui::EmbeddedView`：它把「原生视图占位 → 裁剪后的可见矩形 → 不可见即隐藏」变成 egui 的契约，正对 `plugin_window.rs` 那套手写 Win32 容器，也是 `spec/plugin-gui.md` D3（NSView / X11 后补）最便宜的路径。建议 V1 框架升级单独一步、V2 EmbeddedView 接入再单独立项。详见下方小节与 `spec/embedded-view.md`（F-062）。
+- [x] **egui 0.38 升级（V1–V4 已交付 2026-12-10；V2–V4 = F-062 已交付）**：0.37 → 0.38 的 API 破坏面在本仓库约等于零（`ColorImage` / `compact_menu_style` 全仓未用；`CollapsingHeader` 改收 atoms，`&str`/`String` 由 `IntoAtoms` 覆盖；feature 名一个没变；MSRV 仍是 1.95），工作量集中在**视觉回归**——`Grid` 默认带 `cell_margin` 内边距与斑马纹（16 处）、单行 `TextEdit` 默认垂直居中。真正值钱的是 `egui::EmbeddedView`：它把「原生视图占位 → 裁剪后的可见矩形 → 不可见即隐藏」变成 egui 的契约，正对 `plugin_window.rs` 那套手写 Win32 容器，也是 `spec/plugin-gui.md` D3（NSView / X11 后补）最便宜的路径。建议 V1 框架升级单独一步、V2 EmbeddedView 接入再单独立项。详见下方小节与 `spec/embedded-view.md`（F-062）。
 - [x] **Patch 预设（F-055，2026-12-04 已立项，M1–M4 2026-12-06 交付）**：统一图片段格式（`.glzpatch`）：单节点预设原位应用（保留 `node_id` / 连线 / 自动化），多节点链复用 F-040 集群安装；`presets/patch/` 预设库菜单 + 命名保存弹窗 + 管理模态（重命名 / 删除 / 应用 / 覆盖确认）；选中音频线时按边界端口把片段插入线中；不做引擎嵌套组节点——见 `spec/preset.md`（D1–D16）。
 - [x] **键盘输入节点路由（F-064，2026-12-11 立项，M1–M4 当日交付）**：source / route 正交（`follow` 跟随选中 + 显式连线 = pin + 正交 `muted`），隐式路由不写文档只画虚线 ghost，录音接管优先；`Device` 与 `Computer` 同权，hub `PortRoute` 的 held 表在 retarget / 关端口 / `close_all` 时向旧目标补 Off（顺带修掉「拔线未送 Off」）。详见下方小节与 `spec/keyboard-input.md`。
+- [x] **预览版 3 收口（F-061–F-065，2026-12-13）**：clip 窗口软上限（`spec/clip-window-cap.md`）、插件编辑器接入 `EmbeddedView`（`spec/embedded-view.md`）、任意轨道 / 通道删除（`spec/track-channel-removal.md`）、键盘输入节点路由（`spec/keyboard-input.md`）、patch 里逐轨 / 逐通道删除（`spec/patch-track-channel-removal.md`）五项均已在 2026-12-09–12-11 交付；发版说明见 `docs/release-notes/v0.1.0-preview.3.md`。
 
 ## Patch 预设（F-055，2026-12-04 立项）
 
@@ -485,6 +486,10 @@ Spec：`spec/keyboard-input.md`（D1–D14 + 状态矩阵 + 触点 + M1–M4）�
 | F-059 | FLAC 导出 | 已交付（2026-12-07） | `spec/flac-export.md` | `implementation.md` F-059 |
 | F-060 | 容量预算（锚点 / 小节 / pending offs / 节点与接线 / 轨道） | 已交付（2026-12-08） | `spec/capacity-budget.md` | `implementation.md` F-060 T1–T3 |
 | F-061 | clip 窗口跟随的软上限（邻居为界 / 去棘轮 / paste 命令化 / 卷帘窗口带） | 已交付（2026-12-09） | `spec/clip-window-cap.md` | `implementation.md` F-061 |
+| F-062 | 插件编辑器接入 `egui::EmbeddedView`（Win32 region / macOS `NSView` / Linux X11 + 宿主平台握手） | 已交付（2026-12-10；Windows 实测，macOS / Linux 编译验证） | `spec/embedded-view.md` | `implementation.md` F-062 |
+| F-063 | 任意轨道 / 通道删除（轨道头、通道条 `×`，引擎按文档重建） | 已交付（2026-12-10） | `spec/track-channel-removal.md` | `implementation.md` F-063 |
+| F-064 | 键盘输入节点路由（跟随选中 / 显式连线 pin / 正交 mute / 虚线 ghost） | 已交付（2026-12-11） | `spec/keyboard-input.md` | `implementation.md` F-064 |
+| F-065 | patch 里逐轨 / 逐通道删除（`Timeline` outlet 行 / `Mixer` inlet 行 `×`） | 已交付（2026-12-11） | `spec/patch-track-channel-removal.md` | `implementation.md` F-065 |
 
 ## 明确不做（全局）
 

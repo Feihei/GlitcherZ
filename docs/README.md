@@ -12,7 +12,7 @@ GlitcherZ 是一款免费、开源的数字音频工作站，支持 Windows / ma
 | [manual.md](manual.md) | 主手册：界面、轨道、编曲、钢琴卷帘、Patch 接线、混音、自动化、插件、录音、导出 |
 | [shortcuts.md](shortcuts.md) | 快捷键与鼠标手势速查（全局 / 时间轴 / 卷帘 / Patch） |
 | [project-files.md](project-files.md) | 工程文件与磁盘布局：`.glz`、`.bak`、`.autosave`、`<name>.media/` |
-| [release-notes/v0.1.0-preview.2.md](release-notes/v0.1.0-preview.2.md) | 当前预览版（v0.1.0-preview.2）的新增内容、升级注意与已知限制 |
+| [release-notes/v0.1.0-preview.3.md](release-notes/v0.1.0-preview.3.md) | 当前预览版（v0.1.0-preview.3）的新增内容、升级注意与已知限制 |
 
 开发向文档（架构、spec、实现记录）在仓库的 `.agents/` 目录，不在本目录。
 
@@ -71,7 +71,8 @@ glitcherz --mcp --root ~/Music/glitcherz
    切到 `Patch` 标签能看到整张图。
 2. **弹几个音。** 切到 `Patch` 视图，按 `A W S E D F T G Y H U J K O L P ;` 是半音阶
    （`Z` / `X` 降 / 升音区，也就是 `Keyboard In` 节点上的 `Oct -` / `Oct +`）。
-   声音走 `Keyboard In → Synth → Mixer → Master`，节点音条上对应的键会跟着亮。
+   `Keyboard In (computer)` 默认跟随选中的乐器，所以不必先接线；声音走
+   `Keyboard In → Synth → Mixer → Master`，节点音条上对应的键会跟着亮。
 3. **画一段。** 在 `Timeline` 的空轨道上双击 → 插入一小节片段；双击片段进入 `Editor`
    画音符（双击空白处插入音符，拖拽移动，右键删除）。Curve 片段双击也进这里：
    曲线在卷帘下方的 lane 里画，与音符共用一把尺，小节之外也能继续画长。
@@ -88,7 +89,7 @@ glitcherz --mcp --root ~/Music/glitcherz
 
 | 现象 | 原因与处理 |
 | :--- | :--- |
-| 按键盘没声音 | 看 `Keyboard In` 节点是否有一条 MIDI 线连到乐器；再看乐器是否接到了 `Mixer` / `Master`。`Ctrl+L` 可以快速把选中乐器接到电脑键盘。 |
+| 按键盘没声音 | `Keyboard In` 默认跟随 Patch 里选中的合成器：先在 Patch 点一下目标乐器，状态栏应显示 `Keys → #N (selection)`。若显示 `(pinned)`，说明节点是 `Manual cables` 档且连线没接对；显示 `none (muted)` 则是节点被 `Mute` 了。乐器本身还要接到 `Mixer` / `Master`。 |
 | 播放时完全没声音 | `Edit ▸ Preferences…` 里换一个输出设备；设备被拔掉时窗口顶部会报 `Last output error`。右侧 `Master` 有电平表，可先确认引擎在出声。 |
 | 按 `R` 提示 `no input` | 录音要求轨道的时间轴输入口被接上：`Patch` 里把 `Keyboard In` 的 MIDI 输出拖到 `T1`（MIDI 轨），或把 `Audio Input` 拖到 `A1`（音频轨）。默认工程没有接。 |
 | 插件列表是空的 | `Patch` 空白处右键 → `Rescan Plug-ins`。插件需装在系统的标准目录（Windows / macOS / Linux 各有默认路径），或用 `GLITCHERZ_CLAP_PATH` / `GLITCHERZ_VST3_PATH` 指定（见 [manual.md](manual.md#插件)）。 |

@@ -1249,7 +1249,7 @@ dependencies = [
 
 [[package]]
 name = "glitcherz-app"
-version = "0.1.0-preview.2"
+version = "0.1.0-preview.3"
 dependencies = [
  "env_logger",
  "glitcherz-command",
@@ -1262,7 +1262,7 @@ dependencies = [
 
 [[package]]
 name = "glitcherz-clap-host"
-version = "0.1.0-preview.2"
+version = "0.1.0-preview.3"
 dependencies = [
  "clack-common",
  "clack-extensions",
@@ -1275,7 +1275,7 @@ dependencies = [
 
 [[package]]
 name = "glitcherz-command"
-version = "0.1.0-preview.2"
+version = "0.1.0-preview.3"
 dependencies = [
  "glitcherz-model",
  "serde",
@@ -1285,7 +1285,7 @@ dependencies = [
 
 [[package]]
 name = "glitcherz-engine"
-version = "0.1.0-preview.2"
+version = "0.1.0-preview.3"
 dependencies = [
  "cpal",
  "crossbeam-queue",
@@ -1300,7 +1300,7 @@ dependencies = [
 
 [[package]]
 name = "glitcherz-model"
-version = "0.1.0-preview.2"
+version = "0.1.0-preview.3"
 dependencies = [
  "ron",
  "serde",
@@ -1309,7 +1309,7 @@ dependencies = [
 
 [[package]]
 name = "glitcherz-test-plugin"
-version = "0.1.0-preview.2"
+version = "0.1.0-preview.3"
 dependencies = [
  "clack-common",
  "clack-extensions",
@@ -1318,14 +1318,14 @@ dependencies = [
 
 [[package]]
 name = "glitcherz-test-vst3"
-version = "0.1.0-preview.2"
+version = "0.1.0-preview.3"
 dependencies = [
  "vst3",
 ]
 
 [[package]]
 name = "glitcherz-ui"
-version = "0.1.0-preview.2"
+version = "0.1.0-preview.3"
 dependencies = [
  "claxon",
  "eframe",
@@ -1353,7 +1353,7 @@ dependencies = [
 
 [[package]]
 name = "glitcherz-vst3-host"
-version = "0.1.0-preview.2"
+version = "0.1.0-preview.3"
 dependencies = [
  "glitcherz-engine",
  "libloading 0.8.9",
