@@ -1030,9 +1030,10 @@ impl GlitcherZApp {
                     &json!({ "track": track, "clip": clip, "indices": indices }),
                 )
             }
-            RollIntent::SetVelocities { updates } => {
-                // Absolute per-note values; velocity changes never re-sort, so
-                // the indices survive the gesture.
+            RollIntent::SetVelocities { updates, gesture } => {
+                // Absolute per-note values (click / brush); velocity changes
+                // never re-sort, so the indices survive the gesture. F-066: the
+                // gesture id keeps one drag under one undo step.
                 let set_each: serde_json::Map<String, serde_json::Value> = updates
                     .into_iter()
                     .map(|(index, velocity)| (index.to_string(), json!(velocity)))
@@ -1040,7 +1041,23 @@ impl GlitcherZApp {
                 self.execute_merged(
                     "midi.change_velocity",
                     &json!({ "track": track, "clip": clip, "set_each": set_each }),
-                    &format!("roll-vel:{track}:{clip}"),
+                    &format!("roll-vel:{track}:{clip}:{gesture}"),
+                )
+            }
+            RollIntent::AdjustVelocities {
+                indices,
+                delta,
+                gesture,
+            } => {
+                // F-066: relative add — the command clamps each note to 1..=127,
+                // so the selection's relative spread survives a nudge.
+                self.execute_merged(
+                    "midi.change_velocity",
+                    &json!({
+                        "track": track, "clip": clip,
+                        "indices": indices, "add": delta,
+                    }),
+                    &format!("roll-vel-wheel:{track}:{clip}:{gesture}"),
                 )
             }
             // Handled (and returned) by the early match at the top of this

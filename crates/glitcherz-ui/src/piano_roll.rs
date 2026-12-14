@@ -23,7 +23,8 @@
 //! Mainstream DAW muscle memory preserved: double-click on empty space
 //! inserts a default-length note; Shift/Ctrl click toggles selection;
 //! right-click deletes; arrow keys nudge (up/down a semitone, Shift an
-//! octave, left/right one grid cell); mouse wheel scrolls the pitch view.
+//! octave, left/right one grid cell); mouse wheel scrolls the pitch view
+//! (over the velocity lane the bare wheel nudges velocity instead — F-066).
 //!
 //! The time snap granularity is a [`grid::GridValue`]. Grid lines re-anchor
 //! on every bar line rather than being counted from tick 0, so they stay
@@ -88,6 +89,15 @@ const RULER_HEIGHT: f32 = 20.0;
 
 /// Velocity lane height (pixels), below the roll.
 pub const LANE_HEIGHT: f32 = 48.0;
+
+/// F-066: wheel travel (points) that counts as one velocity step. A native
+/// line-unit notch is `line_scroll_speed` (40) points, and egui smooths one
+/// notch across several frames, so the lane accumulates raw deltas and emits
+/// a step whenever this much has piled up.
+const VELOCITY_WHEEL_STEP_POINTS: f32 = 40.0;
+
+/// F-066: velocity units moved per wheel step (one notch).
+const VELOCITY_WHEEL_STEP: i64 = 5;
 
 /// Height of one overlay curve lane (pixels), stacked under the velocity
 /// lane. Taller than the velocity strip because it carries a real value axis
@@ -305,8 +315,20 @@ pub enum RollIntent {
     },
     /// Remove the notes at these indices.
     DeleteNotes { indices: Vec<usize> },
-    /// Set absolute velocities (index, velocity) pairs.
-    SetVelocities { updates: Vec<(usize, u8)> },
+    /// Set absolute velocities (index, velocity) pairs — the velocity lane's
+    /// click / brush. `gesture` keeps one drag under one undo step (F-066).
+    SetVelocities {
+        updates: Vec<(usize, u8)>,
+        gesture: u64,
+    },
+    /// F-066: relative velocity change (the velocity lane's wheel). `delta` is
+    /// added to each index; the command clamps to 1..=127, so the selection's
+    /// spread survives until a note hits a bound.
+    AdjustVelocities {
+        indices: Vec<usize>,
+        delta: i64,
+        gesture: u64,
+    },
     /// One frame of an overlay-lane anchor edit (P4, D16): upsert `tick`
     /// (**data** tick — the clip's `source_offset` already folded in) at
     /// `value`, first removing the anchor at `from` when the drag is moving
@@ -607,6 +629,18 @@ pub struct RollState {
     /// Monotonic id for press-draw gestures: each draw (AddNote + its
     /// ResizeEnd frames) becomes one undo step.
     draw_seq: u64,
+    /// F-066: velocity-lane wheel accumulator. egui smooths one notch across
+    /// several frames, so the lane sums raw deltas and emits a step per
+    /// [`VELOCITY_WHEEL_STEP_POINTS`]. `live` marks an unbroken scroll burst
+    /// for the undo key (one burst = one step).
+    velocity_wheel_accum: f32,
+    velocity_wheel_live: bool,
+    /// F-066: x the velocity brush last painted from, or `None` outside a
+    /// stroke. The next frame sweeps `[last_x, x]` so a fast drag cannot skip
+    /// the bars in between.
+    velocity_brush: Option<f32>,
+    /// F-066: monotonic id for click / brush / wheel gestures (undo keys).
+    velocity_seq: u64,
     /// In-flight overlay-lane anchor drag (P4): `(lane index, the anchor it
     /// grabbed)`. `None` inside the tuple means the press **created** the
     /// anchor, so subsequent frames only move it.
@@ -1089,6 +1123,10 @@ impl RollState {
             awaiting_create: None,
             drag_scale: None,
             draw_seq: 0,
+            velocity_wheel_accum: 0.0,
+            velocity_wheel_live: false,
+            velocity_brush: None,
+            velocity_seq: 0,
             curve_drag: None,
             lane_rects: Vec::new(),
             collapsed_lanes: Vec::new(),
@@ -1181,6 +1219,9 @@ impl RollState {
         self.knife = None;
         self.knife_armed = false;
         self.curve_drag = None;
+        self.velocity_brush = None;
+        self.velocity_wheel_accum = 0.0;
+        self.velocity_wheel_live = false;
         self.selection.clear();
     }
 
@@ -1993,7 +2034,7 @@ pub fn show(
             ui.add(
                 egui::Label::new(
                     egui::RichText::new(format!(
-                        "click: select · drag: tweak · dbl-click: insert · edges: trim · {mod1}+drag: copy · d: draw · G move · S scale · T stretch (LMB ok · RMB/Esc cancel) · K knife · Del del · RMB: delete · arrows: nudge · wheel: pitch · Shift+wheel: time · {mod1}+wheel: zoom time · {mod1}+Alt+wheel: zoom pitch · middle-drag / two-finger scroll: pan"
+                        "click: select · drag: tweak · dbl-click: insert · edges: trim · {mod1}+drag: copy · d: draw · G move · S scale · T stretch (LMB ok · RMB/Esc cancel) · K knife · Del del · RMB: delete · arrows: nudge · wheel: pitch · Shift+wheel: time · {mod1}+wheel: zoom time · {mod1}+Alt+wheel: zoom pitch · middle-drag / two-finger scroll: pan · velocity lane: wheel nudge (relative) · click set · drag brush"
                     ))
                     .weak(),
                 )
@@ -2787,7 +2828,10 @@ pub fn show(
     // reservation did not know about pushed the lane stack out of the panel —
     // its bottom rows fell outside the clip rect and stopped taking clicks.
     let (lane_rect, lane_response) = if on_notes {
-        allocate_roll_strip(ui, LANE_HEIGHT, egui::Sense::drag())
+        // F-066: click vs drag must be distinguishable — a release without
+        // travel is "set the selection to this height", travel is a brush.
+        // `Sense::drag` alone fires on press, so it could not tell them apart.
+        allocate_roll_strip(ui, LANE_HEIGHT, egui::Sense::click_and_drag())
     } else {
         let empty = egui::Rect::from_min_size(
             egui::pos2(rect.left(), rect.bottom()),
@@ -3616,28 +3660,110 @@ pub fn show(
         state.marquee = None;
     }
 
-    // Velocity lane: drag sets absolute velocities. With a selection, every
-    // selected note follows the pointer; without one, the bar under the
-    // pointer does — a sweep across the lane then "paints" the bars it passes.
-    // The target is the bar (a note's start marker), never the whole tick
-    // span, so a long note cannot swallow its neighbours.
-    if on_notes
-        && (lane_response.dragged_by(egui::PointerButton::Primary)
-            || lane_response.drag_started_by(egui::PointerButton::Primary))
-        && let Some(pos) = lane_response.interact_pointer_pos()
-    {
-        let velocity = ((lane_rect.bottom() - pos.y) / (LANE_HEIGHT - 4.0) * 127.0)
-            .round()
-            .clamp(1.0, 127.0) as u8;
-        let updates: Vec<(usize, u8)> = if state.selection.is_empty() {
-            velocity_target(data.notes(), lane_rect, &lane_geom, pos.x)
-                .map(|index| vec![(index, velocity)])
-                .unwrap_or_default()
-        } else {
-            state.selection.iter().map(|i| (*i, velocity)).collect()
+    // ---- Velocity lane (F-066): bare wheel nudges relatively, a click sets
+    // the selection uniformly, a drag brushes the bars it sweeps. The target
+    // is always the bar (a note's start marker), never the tick span, so a
+    // long note cannot swallow its neighbours.
+    if on_notes {
+        let velocity_at = |y: f32| -> u8 {
+            ((lane_rect.bottom() - y) / (LANE_HEIGHT - 4.0) * 127.0)
+                .round()
+                .clamp(1.0, 127.0) as u8
         };
-        if !updates.is_empty() {
-            intent = Some(RollIntent::SetVelocities { updates });
+        // Wheel: accumulate because egui smooths one notch across frames, then
+        // emit a relative step every `VELOCITY_WHEEL_STEP_POINTS`. A burst of
+        // scroll frames shares one gesture id, so it is one undo step.
+        let wheel_y = ui.ctx().input(|i| i.smooth_scroll_delta.y);
+        if lane_response.hovered() && wheel_y != 0.0 {
+            if !state.velocity_wheel_live {
+                state.velocity_wheel_live = true;
+                state.velocity_seq += 1;
+            }
+            state.velocity_wheel_accum += wheel_y;
+            let steps = (state.velocity_wheel_accum / VELOCITY_WHEEL_STEP_POINTS).trunc();
+            if steps != 0.0 {
+                state.velocity_wheel_accum -= steps * VELOCITY_WHEEL_STEP_POINTS;
+                let indices: Vec<usize> = if state.selection.is_empty() {
+                    ui.ctx()
+                        .input(|i| i.pointer.hover_pos())
+                        .and_then(|p| velocity_target(data.notes(), lane_rect, &lane_geom, p.x))
+                        .map(|index| vec![index])
+                        .unwrap_or_default()
+                } else {
+                    state.selection.clone()
+                };
+                if !indices.is_empty() {
+                    intent = Some(RollIntent::AdjustVelocities {
+                        indices,
+                        delta: steps as i64 * VELOCITY_WHEEL_STEP,
+                        gesture: state.velocity_seq,
+                    });
+                }
+            }
+            ui.ctx().request_repaint();
+            // Consume so nothing else (a future scroll area) sees this delta.
+            ui.ctx().input_mut(|i| i.smooth_scroll_delta.y = 0.0);
+        } else {
+            state.velocity_wheel_live = false;
+            state.velocity_wheel_accum = 0.0;
+        }
+
+        // Click: set the selection (or the bar under the pointer) uniformly.
+        if lane_response.clicked()
+            && let Some(pos) = lane_response.interact_pointer_pos()
+        {
+            state.velocity_seq += 1;
+            let velocity = velocity_at(pos.y);
+            let updates: Vec<(usize, u8)> = if state.selection.is_empty() {
+                velocity_target(data.notes(), lane_rect, &lane_geom, pos.x)
+                    .map(|index| vec![(index, velocity)])
+                    .unwrap_or_default()
+            } else {
+                state.selection.iter().map(|i| (*i, velocity)).collect()
+            };
+            if !updates.is_empty() {
+                intent = Some(RollIntent::SetVelocities {
+                    updates,
+                    gesture: state.velocity_seq,
+                });
+            }
+        }
+
+        // Drag: brush only the bars the pointer sweeps — a fast drag is caught
+        // up by the `[last_x, x]` span. With a selection only its notes paint.
+        let started = lane_response.drag_started_by(egui::PointerButton::Primary);
+        let dragging = lane_response.dragged_by(egui::PointerButton::Primary);
+        if (started || dragging)
+            && let Some(pos) = lane_response.interact_pointer_pos()
+        {
+            if started {
+                state.velocity_seq += 1;
+                state.velocity_brush = ui
+                    .ctx()
+                    .input(|i| i.pointer.press_origin())
+                    .map(|p| p.x)
+                    .or(Some(pos.x));
+            }
+            let from = state.velocity_brush.unwrap_or(pos.x);
+            let velocity = velocity_at(pos.y);
+            let targets = velocity_span_targets(
+                data.notes(),
+                lane_rect,
+                &lane_geom,
+                from,
+                pos.x,
+                &state.selection,
+            );
+            if !targets.is_empty() {
+                intent = Some(RollIntent::SetVelocities {
+                    updates: targets.into_iter().map(|i| (i, velocity)).collect(),
+                    gesture: state.velocity_seq,
+                });
+            }
+            state.velocity_brush = Some(pos.x);
+        }
+        if state.velocity_brush.is_some() && !ui.ctx().input(|i| i.pointer.any_down()) {
+            state.velocity_brush = None;
         }
     }
 
@@ -3730,6 +3856,34 @@ fn velocity_target(notes: &[Note], lane: egui::Rect, geom: &RollGeom, x: f32) ->
         }
     }
     best.map(|(index, _)| index)
+}
+
+/// F-066: the notes whose bars the velocity brush swept between `x0` and `x1`.
+///
+/// The span test is on the bar's x range (a bar marks a note's start, not its
+/// tick span), expanded by [`HIT_SLOP`] so a press that lands just beside a bar
+/// still catches it. `selection` non-empty restricts the paint to those notes;
+/// an empty selection paints every bar the stroke crosses.
+fn velocity_span_targets(
+    notes: &[Note],
+    lane: egui::Rect,
+    geom: &RollGeom,
+    x0: f32,
+    x1: f32,
+    selection: &[usize],
+) -> Vec<usize> {
+    let (lo, hi) = if x0 <= x1 { (x0, x1) } else { (x1, x0) };
+    notes
+        .iter()
+        .enumerate()
+        .filter_map(|(index, note)| {
+            if !selection.is_empty() && !selection.contains(&index) {
+                return None;
+            }
+            let bar = velocity_bar_rect(lane, geom, note);
+            (bar.right() + HIT_SLOP.x >= lo && bar.left() - HIT_SLOP.x <= hi).then_some(index)
+        })
+        .collect()
 }
 
 /// Draws the overlay curve lanes and returns their edit for this frame.
@@ -4462,8 +4616,8 @@ mod tests {
         STRUM_DIVISIONS, StretchEdge, ViewWindow, clamped_move, default_strum_options, draw_end,
         draw_length_label, edge_zone, effective_scale, is_black_key, key_at, knife_crossing,
         modal_ghost, playhead_local, selection_bbox, strum_division_label, trim_start,
-        unfreeze_scale, velocity_bar_rect, velocity_target, zoom_scroll_anchor,
-        zoom_top_note_anchor,
+        unfreeze_scale, velocity_bar_rect, velocity_span_targets, velocity_target,
+        zoom_scroll_anchor, zoom_top_note_anchor,
     };
     use crate::grid::{GridValue, NoteValue};
     use crate::snap::Snap;
@@ -4727,6 +4881,41 @@ mod tests {
             velocity_target(&notes, lane, &g, 300.0),
             None,
             "an empty part of the lane owns no note"
+        );
+    }
+
+    #[test]
+    fn a_velocity_brush_sweeps_every_bar_in_its_span() {
+        let rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(400.0, 200.0));
+        let lane =
+            egui::Rect::from_min_size(egui::pos2(0.0, 200.0), egui::vec2(400.0, LANE_HEIGHT));
+        let g = geom(rect, 0, 0.1, 60);
+        // Bars at x = 0, 96 and 192 (starts 0, 960, 1920 at 0.1 px/tick).
+        let notes = vec![note(0, 60, 60), note(960, 240, 64), note(1920, 120, 67)];
+        let none: Vec<usize> = Vec::new();
+        assert_eq!(
+            velocity_span_targets(&notes, lane, &g, 2.0, 100.0, &none),
+            vec![0, 1],
+            "a span paints every bar it crosses, in note order"
+        );
+        assert_eq!(
+            velocity_span_targets(&notes, lane, &g, 100.0, 2.0, &none),
+            vec![0, 1],
+            "a right-to-left drag sweeps the same span"
+        );
+        assert!(
+            velocity_span_targets(&notes, lane, &g, 120.0, 180.0, &none).is_empty(),
+            "a gap between bars paints nothing"
+        );
+        assert_eq!(
+            velocity_span_targets(&notes, lane, &g, 2.0, 100.0, &[1]),
+            vec![1],
+            "a selection restricts the brush to its notes"
+        );
+        assert_eq!(
+            velocity_span_targets(&notes, lane, &g, 2.0, 100.0, &[1, 2]),
+            vec![1],
+            "selected notes outside the span stay untouched"
         );
     }
 
