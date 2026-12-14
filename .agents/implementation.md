@@ -15,7 +15,7 @@
 - **录音与 headless I/O**：录音、导出、Preferences、CLI、MCP
 - **框架升级与 gotchas**：依赖版本契约、egui 升级、跨平台构建
 - **系列实施补记与交互打磨**：2026-11-11 自 plan.md 归位的系列记录、I 系列
-- **特性 ID 注册表**：`F-001`–`F-066`（新特性先登记再实现）
+- **特性 ID 注册表**：`F-001`–`F-069`（新特性先登记再实现）
 
 ## 特性 ID 注册表
 
@@ -89,6 +89,9 @@
 | F-064 | 键盘输入节点路由（source / route 正交：`follow` 跟随选中 + 显式连线 = pin + 正交 `muted` 开关；隐式路由不写文档、只画虚线 ghost；录音接管优先；`Device` 与 `Computer` 同权，hub `PortRoute` held 表负责 retarget / 关端口补 Off） | PATCH / UI / ENGINE | `keyboard-input.md` | M1–M4 ✅ |
 | F-065 | patch 里的逐轨 / 逐通道删除（Timeline 节点每个 outlet 行、Mixer 节点每个 inlet 行各一个 `×`，分别转发 F-063 的 `remove_*` / `mixer_remove_channel`；节点本身不加删除徽章） | PATCH / EDIT / MIX / UI | `patch-track-channel-removal.md` | ✅ |
 | F-066 | 力度泳道的滚轮 / 单击 / 轨迹刷（力度条裸滚 = 相对增减、保留相对关系；单击 = 绝对统一；拖动 = 只刷扫过的 bar，选区过滤；音符区滚轮仍是滚视图） | EDIT / UI | `roll-velocity-edit.md` | M1 ✅ |
+| F-067 | Edit 视图试听从播放头开始（播放头在 clip 内则从它起播、范围收成 `[begin, end)`；标尺点击本来就是小节吸附的 seek） | EDIT / IO | `audition-from-playhead.md` | M1 ✅ |
+| F-068 | 曲线锚点精确数值输入（双击锚点开窗，Tick + 真实单位 Value，Apply/Cancel；单击锚点改为无操作以免双击第一下挪位） | EDIT / UI | `curve-anchor-input.md` | M1 ✅ |
+| F-069 | 自动化在 seek / stop 后归位（Seek/Stop 立即求值一次；曲线空隙回落到 `node_set_param` 捕获的手调值，与速度通道的空隙语义一致） | ENGINE / EDIT / UI | `automation-restore.md` | M1 ✅ |
 
 > 无独立 spec 的历史条目（transport / 文件管理 U2 / U10 / U14 / I 系列 / B2 / W3a–c 等）保留字母别名，不做回溯编号；新特性一律先写 spec 再领号。
 
