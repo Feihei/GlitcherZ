@@ -48,7 +48,7 @@ use eframe::egui;
 use crate::grid::GridValue;
 use crate::snap::Snap;
 use glitcherz_model::{
-    ControlClip, CurveData, CurveInterp, MeterMap, MidiClip, MidiData, MidiTrack, Note,
+    ControlClip, CurveData, CurveInterp, MapSpec, MeterMap, MidiClip, MidiData, MidiTrack, Note,
     RandomizeOptions, StrumDirection, StrumOptions, TICKS_PER_BAR, TICKS_PER_QUARTER,
     TICKS_PER_STEP,
 };
@@ -398,6 +398,27 @@ pub struct OverlayLane<'a> {
     /// (dimmed, no hit test) — the same focus/ghost split the note area uses
     /// for several MIDI clips.
     pub focused: bool,
+    /// F-068: the destination's axis. Anchors store normalized values
+    /// (`curve-map.md` D1), so the numeric editor shows and accepts **real
+    /// units** through this map; an unrouted clip passes `MapSpec::UNIT`.
+    pub map: MapSpec,
+}
+
+/// F-068: the anchor whose numeric editor is open (spec
+/// `curve-anchor-input.md`). View state only — nothing lands in the document
+/// until Apply is pressed.
+#[derive(Debug)]
+struct CurveEdit {
+    /// The lane it belongs to; the window closes when that lane stops being
+    /// the focused one or leaves the stack.
+    clip: ClipRef,
+    /// The anchor's tick when the window opened — the move's `from`.
+    from: u32,
+    /// Draft values, committed as one `CurveUpsert` on Apply.
+    tick: u32,
+    value: f32,
+    /// Screen point the window opens next to.
+    pos: egui::Pos2,
 }
 
 impl OverlayLane<'_> {
@@ -641,6 +662,8 @@ pub struct RollState {
     velocity_brush: Option<f32>,
     /// F-066: monotonic id for click / brush / wheel gestures (undo keys).
     velocity_seq: u64,
+    /// F-068: the anchor whose numeric editor is open, if any.
+    curve_edit: Option<CurveEdit>,
     /// In-flight overlay-lane anchor drag (P4): `(lane index, the anchor it
     /// grabbed)`. `None` inside the tuple means the press **created** the
     /// anchor, so subsequent frames only move it.
@@ -1127,6 +1150,7 @@ impl RollState {
             velocity_wheel_live: false,
             velocity_brush: None,
             velocity_seq: 0,
+            curve_edit: None,
             curve_drag: None,
             lane_rects: Vec::new(),
             collapsed_lanes: Vec::new(),
@@ -1222,6 +1246,7 @@ impl RollState {
         self.velocity_brush = None;
         self.velocity_wheel_accum = 0.0;
         self.velocity_wheel_live = false;
+        self.curve_edit = None;
         self.selection.clear();
     }
 
@@ -3918,7 +3943,17 @@ fn curve_lanes(
     if lanes.is_empty() {
         // A stale drag index must not survive the lanes disappearing.
         state.curve_drag = None;
+        state.curve_edit = None;
         return None;
+    }
+    // F-068: the numeric editor belongs to one focused lane. Focus moved away
+    // or the clip left the stack → the window closes (nothing to apply to).
+    if let Some(edit) = &state.curve_edit
+        && !lanes
+            .iter()
+            .any(|lane| lane.focused && lane.clip == edit.clip)
+    {
+        state.curve_edit = None;
     }
     let mut intent = None;
     for (index, lane) in lanes.iter().enumerate() {
@@ -4162,7 +4197,12 @@ fn curve_lanes(
             intent = Some(RollIntent::CurveDragEnd);
         } else if response.clicked_by(egui::PointerButton::Primary)
             && let Some(pos) = pointer
+            && hit_anchor(pos).is_none()
         {
+            // F-068 D2: a click **on** an anchor is a no-op — it used to
+            // re-snap the anchor, which would derail the first half of the
+            // double-click that opens the numeric editor. A click on empty
+            // canvas still drops a fresh anchor.
             let (tick, value) = mapped(pos);
             intent = Some(RollIntent::CurveUpsert {
                 track: lane.clip.track,
@@ -4181,6 +4221,89 @@ fn curve_lanes(
                 clip: lane.clip.clip,
                 tick,
             });
+        }
+
+        // F-068: double-click an anchor to type exact tick / value.
+        if response.double_clicked_by(egui::PointerButton::Primary)
+            && let Some(pos) = pointer
+            && let Some(tick) = hit_anchor(pos)
+            && let Some(anchor) = lane.curve.points.iter().find(|a| a.tick == tick)
+        {
+            state.curve_edit = Some(CurveEdit {
+                clip: lane.clip,
+                from: tick,
+                tick,
+                value: anchor.value,
+                pos,
+            });
+        }
+
+        // The editor window lives beside the anchor. Values are shown in the
+        // destination's real units (`MapSpec`), normalized on Apply.
+        if let Some(edit) = state.curve_edit.as_mut().filter(|e| e.clip == lane.clip) {
+            let map = lane.map;
+            let mut apply = false;
+            let mut cancel = false;
+            egui::Window::new("Anchor value")
+                .id(egui::Id::unique((
+                    "anchor-edit",
+                    lane.clip.track,
+                    lane.clip.clip,
+                )))
+                .fixed_pos(edit.pos + egui::vec2(12.0, 12.0))
+                .collapsible(false)
+                .resizable(false)
+                .show(ui.ctx(), |ui| {
+                    egui::Grid::new("anchor-fields")
+                        .num_columns(2)
+                        .show(ui, |ui| {
+                            ui.label("Tick");
+                            ui.add(egui::DragValue::new(&mut edit.tick).speed(1.0));
+                            ui.end_row();
+                            ui.label("Value");
+                            let mut real = map.map(edit.value);
+                            let speed = f64::from((map.max - map.min).abs().max(1.0) / 500.0);
+                            if ui
+                                .add(egui::DragValue::new(&mut real).speed(speed).max_decimals(4))
+                                .changed()
+                            {
+                                edit.value = map.unmap(real).clamp(-1.0, 1.0);
+                            }
+                            ui.end_row();
+                            ui.label("Range");
+                            ui.weak(crate::curve::axis_caption(map));
+                            ui.end_row();
+                        });
+                    ui.horizontal(|ui| {
+                        apply = ui.button("Apply").clicked();
+                        cancel = ui.button("Cancel").clicked();
+                    });
+                    if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                        apply = true;
+                    }
+                    if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                        cancel = true;
+                    }
+                });
+            if apply {
+                // A looping clip folds the tick into its period, the same
+                // rule the drag path uses.
+                let tick = match period {
+                    Some(p) => edit.tick % (p as u32).max(1),
+                    None => edit.tick,
+                };
+                intent = Some(RollIntent::CurveUpsert {
+                    track: lane.clip.track,
+                    clip: lane.clip.clip,
+                    from: Some(edit.from),
+                    tick,
+                    value: edit.value,
+                    dragging: false,
+                });
+                state.curve_edit = None;
+            } else if cancel {
+                state.curve_edit = None;
+            }
         }
     }
     intent
@@ -4236,7 +4359,7 @@ fn curve_toolbar(
         ui.add(
             egui::Label::new(
                 egui::RichText::new(format!(
-                    "click: add anchor · drag: move · drag past the end: grow the clip · right-click: delete · {}: snap off",
+                    "click: add anchor · drag: move · double-click: type exact value · drag past the end: grow the clip · right-click: delete · {}: snap off",
                     crate::mod_keys::mod_key_label()
                 ))
                 .weak(),

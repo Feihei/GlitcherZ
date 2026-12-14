@@ -226,6 +226,7 @@ impl Fixture {
                 curve: &lane.curve,
                 label: lane.label.clone(),
                 focused: lane.focused,
+                map: glitcherz_model::MapSpec::UNIT,
             })
             .collect();
         let mut intent = None;

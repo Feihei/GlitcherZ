@@ -518,16 +518,16 @@ impl GlitcherZApp {
                         project.control_tracks[c.track].name.clone()
                     };
                     let focused = *c == focus;
+                    // The destination's axis feeds both the caption (F-049)
+                    // and the numeric anchor editor's real units (F-068).
+                    let map = match project.graph.auto_target(c.track) {
+                        Some((port, param)) => crate::curve::map_in(&param, &project.graph, &port),
+                        None => glitcherz_model::MapSpec::UNIT,
+                    };
                     // F-049: the focused lane is the old curve editor's
                     // successor, so it also carries the axis caption (the real
                     // unit range) the canvas used to print.
                     let label = if focused {
-                        let map = match project.graph.auto_target(c.track) {
-                            Some((port, param)) => {
-                                crate::curve::map_in(&param, &project.graph, &port)
-                            }
-                            None => glitcherz_model::MapSpec::UNIT,
-                        };
                         format!("{name} · {dest} · {}", crate::curve::axis_caption(map))
                     } else {
                         format!("{name} · {dest}")
@@ -538,6 +538,7 @@ impl GlitcherZApp {
                         curve,
                         label,
                         focused,
+                        map,
                     })
                 })
                 .collect();

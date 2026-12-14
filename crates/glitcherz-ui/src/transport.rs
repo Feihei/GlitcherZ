@@ -6,6 +6,21 @@
 use super::*;
 use crate::transport_icons::icon_button;
 
+/// F-067: where a one-shot audition starts (spec `audition-from-playhead.md`).
+///
+/// The ruler-seeked transport position wins when it lies inside
+/// `[start, end)`; anything outside — before the clip, past its end, or
+/// exactly on the end — falls back to the clip start. Starting from far away
+/// would make Space read as a silent press.
+fn audition_begin(start: u32, end: u32, position: f32) -> u32 {
+    let tick = position.round();
+    if tick >= start as f32 && tick < end as f32 {
+        tick as u32
+    } else {
+        start
+    }
+}
+
 impl GlitcherZApp {
     pub(crate) fn send_sequencer(&mut self, cmd: SequencerCommand) {
         self.engine.send(EngineCommand::Sequencer(cmd));
@@ -54,6 +69,12 @@ impl GlitcherZApp {
 
     /// Starts the one-shot audition of the Edit view's clip. A no-op (with a
     /// status message) when nothing editable is targeted.
+    ///
+    /// F-067 (spec `audition-from-playhead.md`): the transport position the
+    /// ruler set wins when it lies inside the clip, so clicking bar 5 and
+    /// pressing Space auditions from bar 5 instead of rewinding to the clip
+    /// start. The range shrinks to `[begin, end)` for the same reason: the
+    /// one-shot rewind then returns to where playback began.
     fn start_audition(&mut self) {
         let Some((start, end)) = self.audition_range() else {
             self.set_message("Audition: no editable clip selected".to_string());
@@ -63,10 +84,11 @@ impl GlitcherZApp {
             self.set_message("Audition: the clip is empty".to_string());
             return;
         }
-        self.engine.seek_ticks(f64::from(start));
-        self.engine.set_audition_range(start, end);
+        let begin = audition_begin(start, end, self.engine.musical_ticks());
+        self.engine.seek_ticks(f64::from(begin));
+        self.engine.set_audition_range(begin, end);
         self.send_sequencer(SequencerCommand::Play);
-        self.audition = Some((start, end));
+        self.audition = Some((begin, end));
     }
 
     /// The Edit target's `[start, start + span)` in ticks. Audio clips have no
@@ -705,5 +727,30 @@ impl GlitcherZApp {
         });
         // Chrome: switching tabs releases the previous view's focus.
         self.focus_router.register_neutral(response.response.rect);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::audition_begin;
+
+    #[test]
+    fn an_audition_starts_where_the_ruler_left_the_playhead() {
+        // Clip 960..2880, playhead clicked on bar 3 (1920).
+        assert_eq!(audition_begin(960, 2880, 1920.0), 1920);
+        // Fractional ticks round to the nearest whole tick.
+        assert_eq!(audition_begin(960, 2880, 1920.6), 1921);
+    }
+
+    #[test]
+    fn a_playhead_outside_the_clip_falls_back_to_its_start() {
+        assert_eq!(audition_begin(960, 2880, 0.0), 960, "before the clip");
+        assert_eq!(audition_begin(960, 2880, 2880.0), 960, "exactly on the end");
+        assert_eq!(audition_begin(960, 2880, 5000.0), 960, "past the clip");
+        assert_eq!(
+            audition_begin(960, 2880, 959.4),
+            960,
+            "just before the start"
+        );
     }
 }
