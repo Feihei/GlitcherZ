@@ -472,6 +472,16 @@ pub struct RtGraph {
     /// is unambiguous.
     last_edge_cc: [i16; MAX_NODES],
     last_edge_bend: [i32; MAX_NODES],
+    /// F-069: each automation route's last **manual** value, captured from
+    /// node-addressed param writes (`node_set_param`). When a seek lands where
+    /// no curve covers the route, the parameter returns to this instead of
+    /// freezing at the last automated value. `Param` destinations only.
+    auto_base: [f32; MAX_AUTO_TRACKS],
+    /// Whether the matching `auto_base` entry was ever captured.
+    auto_base_set: [bool; MAX_AUTO_TRACKS],
+    /// True while the route already sits at its restored base (one write per
+    /// gap, not one per block).
+    auto_gap: [bool; MAX_AUTO_TRACKS],
     /// Bake sources (R7/R8): node id + MIDI-track bitmask it records into.
     bake_midi: [(u64, u32); MAX_BAKE_SOURCES],
     bake_midi_len: u8,
@@ -612,6 +622,9 @@ impl RtGraph {
             last_bend: [i32::MIN; MAX_AUTO_TRACKS],
             last_edge_cc: [-1; MAX_NODES],
             last_edge_bend: [i32::MIN; MAX_NODES],
+            auto_base: [0.0; MAX_AUTO_TRACKS],
+            auto_base_set: [false; MAX_AUTO_TRACKS],
+            auto_gap: [false; MAX_AUTO_TRACKS],
             bake_midi: [(0, 0); MAX_BAKE_SOURCES],
             bake_midi_len: 0,
             bake_ctrl: [(0, 0); MAX_BAKE_SOURCES],
@@ -766,6 +779,14 @@ impl RtGraph {
         // F-060 T2: swap the box in and hand the displaced one to the control
         // thread. Never dropped here — the RT rules forbid deallocating.
         let displaced = std::mem::replace(&mut self.plan, plan);
+        // F-069: a route that now points somewhere else must not restore the
+        // old destination's base next time it hits a gap.
+        for index in 0..MAX_AUTO_TRACKS {
+            if self.plan.auto_routes[index] != displaced.auto_routes[index] {
+                self.auto_base_set[index] = false;
+                self.auto_gap[index] = false;
+            }
+        }
         self.recycle_plan(displaced);
         self.compute_pdc();
         // A new plan may point a curve at a different node: forget the last
@@ -1253,6 +1274,30 @@ impl RtGraph {
             value,
             DedupKey::Auto(auto_index),
         );
+        // F-069: the route is under a curve again — a later gap must restore.
+        self.auto_gap[auto_index] = false;
+    }
+
+    /// F-069: a route with no curve at the new transport position goes back to
+    /// its last manual value (spec `automation-restore.md` D3/D6). One write
+    /// per gap: `auto_gap` suppresses the repeat on later blocks. RT-safe.
+    pub fn auto_restore(&mut self, auto_index: usize) {
+        if auto_index >= MAX_AUTO_TRACKS
+            || self.auto_gap[auto_index]
+            || !self.auto_base_set[auto_index]
+        {
+            return;
+        }
+        let route = self.plan.auto_routes[auto_index];
+        let AutoDest::Param(id) = route.dest else {
+            return;
+        };
+        if route.slot == NO_EDGE || route.slot == TIMELINE_IN {
+            return;
+        }
+        let value = self.auto_base[auto_index];
+        let _ = self.slot_set_param(route.slot, id, value);
+        self.auto_gap[auto_index] = true;
     }
 
     /// Delivers one sampled control value to a node destination (U4a; shared
@@ -1360,10 +1405,27 @@ impl RtGraph {
     /// Targeted parameter delivery by node_id (P5b: the public node-addressed
     /// path; both the patch and patch cables follow this). RT-safe.
     pub fn node_set_param(&mut self, node_id: u64, id: ParamId, value: f32) -> bool {
-        for slot in self.slots.iter_mut().flatten() {
-            if slot.node_id == node_id {
-                return slot.processor.set_param(id, value);
+        for (index, entry) in self.slots.iter_mut().enumerate() {
+            let Some(slot) = entry.as_mut() else {
+                continue;
+            };
+            if slot.node_id != node_id {
+                continue;
             }
+            let ok = slot.processor.set_param(id, value);
+            // F-069: this is a manual (UI / document) write — remember it as
+            // the route's base, so a later gap restores it rather than the
+            // last automated value. Automation itself writes through
+            // `slot_set_param`, which never lands here.
+            for route_index in 0..MAX_AUTO_TRACKS {
+                let route = self.plan.auto_routes[route_index];
+                if usize::from(route.slot) == index && route.dest == AutoDest::Param(id) {
+                    self.auto_base[route_index] = value;
+                    self.auto_base_set[route_index] = true;
+                    self.auto_gap[route_index] = false;
+                }
+            }
+            return ok;
         }
         false
     }

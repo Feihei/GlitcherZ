@@ -258,12 +258,12 @@ impl BlockRunner {
 
     /// Executes one fixed block. Should only be called within [`BlockRunner::render_interleaved`].
     fn run_next_block(&mut self) {
-        // 1. Block boundary: consume all pending commands and structure updates
-        //    (lock-free queues, return immediately if empty; swapping graphs is
-        //    zero-allocation).
-        while let Ok(cmd) = self.commands.pop() {
-            self.apply_command(cmd);
-        }
+        // 1. Block boundary: consume all pending structure updates and
+        //    commands (lock-free queues, return immediately if empty; swapping
+        //    graphs is zero-allocation). Structure runs **first**: a command
+        //    queued in the same batch (e.g. `SetNodeParam`, or F-069's base
+        //    capture) must see the topology it was written for, not the plan
+        //    being replaced.
         while let Ok(update) = self.structure.pop() {
             match update {
                 GraphUpdate::SetAudioClips { node_id, clips } => {
@@ -289,6 +289,9 @@ impl BlockRunner {
                 }
                 topology => self.graph.apply_update(topology, &mut self.recycle),
             }
+        }
+        while let Ok(cmd) = self.commands.pop() {
+            self.apply_command(cmd);
         }
 
         // 2. Automation evaluation (only while playing) **before** the
@@ -430,9 +433,15 @@ impl BlockRunner {
         let mut tempo: Option<f32> = None;
         let mut node_values = [(0usize, 0.0f32); MAX_AUTO_TRACKS];
         let mut node_count = 0usize;
+        // F-069: tracks with a curve at this position deliver; the rest are
+        // gaps and return to their manual value below.
+        let mut covered = [false; MAX_AUTO_TRACKS];
         for (index, clips) in sequencer.control_clips().iter().enumerate() {
             for clip in clips {
                 if let Some(value) = clip.value_at_absolute(position_ticks) {
+                    if let Some(flag) = covered.get_mut(index) {
+                        *flag = true;
+                    }
                     match graph.auto_route(index) {
                         // spec `curve-map.md` D4: the normalized curve becomes
                         // BPM through the route's own map, so a tempo curve and
@@ -452,6 +461,14 @@ impl BlockRunner {
         }
         for &(index, value) in &node_values[..node_count] {
             graph.auto_deliver(index, value);
+        }
+        // F-069 D3/D6: a gap restores the route's manual value instead of
+        // freezing at the last automated one (the tempo path already drops
+        // back to the base BPM through `clear_bpm_override` above).
+        for (index, is_covered) in covered.iter().enumerate() {
+            if !is_covered {
+                graph.auto_restore(index);
+            }
         }
         if let Some(bpm) = tempo {
             sequencer.set_bpm_override(bpm);
@@ -626,6 +643,9 @@ impl BlockRunner {
                 self.midi_out.all_notes_off();
                 self.metronome.resync(&self.sequencer);
                 self.graph.note_off_all();
+                // F-069: Stop rewinds to zero — put the automated parameters
+                // where tick 0 wants them now, not on the next Play block.
+                self.evaluate_automation(self.sequencer.position_ticks());
             }
             SequencerCommand::Pause => {
                 // U1: the position stays (resume via Play); sounding notes
@@ -648,6 +668,10 @@ impl BlockRunner {
                 // it happened to cross must not click.
                 self.metronome.resync(&self.sequencer);
                 self.graph.note_off_all();
+                // F-069: evaluate once at the landing point so a stopped
+                // transport shows (and sounds) that position's automation —
+                // the "Home leaves the gain at the song-end value" report.
+                self.evaluate_automation(self.sequencer.position_ticks());
             }
             SequencerCommand::SetLoopRange {
                 start_ticks,
@@ -1252,6 +1276,165 @@ mod tests {
         assert!(
             late_max < 0.02,
             "after 0.5 s the automation gain reaches zero, level should be near-silent: {late_max}"
+        );
+    }
+
+    /// F-069: a stopped transport must show tick 0's automation, not the
+    /// value the curve ended on. The probe is a manual note (audition) played
+    /// while stopped: the transport is not running, so only a restored gain
+    /// can make it audible.
+    #[test]
+    fn stopping_restores_the_automated_gain_at_the_top() {
+        let (mut runner, mut tx, mut structure_tx, feedback, mut compiler) = make_runner(128, 2);
+        let mixer_id = compiler
+            .node_id_of_kind(crate::realtime::NodeKind::Mixer)
+            .expect("global mixer node_id should exist");
+        // Gain curve: tick 0 = 1.0 → one quarter note = 0.0.
+        let mut curve = RtAutomation {
+            enabled: true,
+            ..RtAutomation::default()
+        };
+        curve.push(RtAutoPoint {
+            tick: 0,
+            value: 1.0,
+        });
+        curve.push(RtAutoPoint {
+            tick: TICKS_PER_QUARTER,
+            value: 0.0,
+        });
+        let mut clips = std::array::from_fn(|_| RtControlClip::default());
+        clips[0] = RtControlClip {
+            start_ticks: 0,
+            span_ticks: TICKS_PER_BAR,
+            length_ticks: TICKS_PER_BAR,
+            curve,
+            ..RtControlClip::default()
+        };
+        structure_tx
+            .push(GraphUpdate::SetControlClips {
+                index: 0,
+                clips: Box::new(clips),
+            })
+            .expect("structure queue not full");
+        let update = compiler
+            .set_auto_route(0, mixer_id, ParamId::MixerGain(0), MapSpec::UNIT)
+            .expect("automation routing should succeed");
+        structure_tx.push(update).expect("structure queue not full");
+
+        tx.push(EngineCommand::Sequencer(SequencerCommand::Play))
+            .expect("queue not full");
+        note_on_69(&mut tx);
+        let mut chunk = vec![0.0f32; 4410 * 2]; // 0.1 s
+        for _ in 0..5 {
+            runner.render_interleaved(&mut chunk);
+        }
+        assert!(
+            feedback.level.load() < 0.02,
+            "the curve should have closed the gain by now"
+        );
+
+        // Stop rewinds to 0 — the gain must be back at the curve's start.
+        tx.push(EngineCommand::Sequencer(SequencerCommand::Stop))
+            .expect("queue not full");
+        runner.render_interleaved(&mut chunk);
+        // Audition note: the transport is stopped, so this is the only sound.
+        note_on_69(&mut tx);
+        let mut restored = 0.0f32;
+        for _ in 0..2 {
+            runner.render_interleaved(&mut chunk);
+            restored = restored.max(feedback.level.load());
+        }
+        assert!(
+            restored > 0.2,
+            "a stopped transport must restore the tick-0 gain, level {restored}"
+        );
+    }
+
+    /// F-069: a paused seek into a stretch no curve covers returns the param to
+    /// its manual value (here: 1.0, written through `SetNodeParam` before the
+    /// curve took over) instead of freezing at the curve's last value.
+    #[test]
+    fn a_paused_seek_into_a_gap_restores_the_manual_gain() {
+        let (mut runner, mut tx, mut structure_tx, feedback, mut compiler) = make_runner(128, 2);
+        let mixer_id = compiler
+            .node_id_of_kind(crate::realtime::NodeKind::Mixer)
+            .expect("global mixer node_id should exist");
+        let mut curve = RtAutomation {
+            enabled: true,
+            ..RtAutomation::default()
+        };
+        curve.push(RtAutoPoint {
+            tick: 0,
+            value: 1.0,
+        });
+        curve.push(RtAutoPoint {
+            tick: TICKS_PER_QUARTER,
+            value: 0.0,
+        });
+        // One bar of curve, then nothing: a seek past `TICKS_PER_BAR` lands in
+        // the gap.
+        let mut clips = std::array::from_fn(|_| RtControlClip::default());
+        clips[0] = RtControlClip {
+            start_ticks: 0,
+            span_ticks: TICKS_PER_BAR,
+            length_ticks: TICKS_PER_BAR,
+            curve,
+            ..RtControlClip::default()
+        };
+        structure_tx
+            .push(GraphUpdate::SetControlClips {
+                index: 0,
+                clips: Box::new(clips),
+            })
+            .expect("structure queue not full");
+        let update = compiler
+            .set_auto_route(0, mixer_id, ParamId::MixerGain(0), MapSpec::UNIT)
+            .expect("automation routing should succeed");
+        structure_tx.push(update).expect("structure queue not full");
+        let mut chunk = vec![0.0f32; 4410 * 2];
+        // Install the route first: commands are drained *before* structure
+        // updates in one block, so a base written in the same batch would miss
+        // a route that does not exist yet.
+        runner.render_interleaved(&mut chunk);
+        // The manual value the gap should restore (F-069 D4 captures it).
+        tx.push(EngineCommand::SetNodeParam {
+            node_id: mixer_id,
+            id: ParamId::MixerGain(0),
+            value: 1.0,
+        })
+        .expect("queue not full");
+        runner.render_interleaved(&mut chunk);
+
+        tx.push(EngineCommand::Sequencer(SequencerCommand::Play))
+            .expect("queue not full");
+        note_on_69(&mut tx);
+        for _ in 0..5 {
+            runner.render_interleaved(&mut chunk);
+        }
+        assert!(
+            feedback.level.load() < 0.02,
+            "the curve should have closed the gain by now"
+        );
+
+        // Pause (keeps the position and stops evaluating), then seek into the
+        // gap: the seek-time evaluation must restore the manual value.
+        tx.push(EngineCommand::Sequencer(SequencerCommand::Pause))
+            .expect("queue not full");
+        runner.render_interleaved(&mut chunk);
+        tx.push(EngineCommand::Sequencer(SequencerCommand::Seek(f64::from(
+            TICKS_PER_BAR * 3,
+        ))))
+        .expect("queue not full");
+        runner.render_interleaved(&mut chunk);
+        note_on_69(&mut tx);
+        let mut restored = 0.0f32;
+        for _ in 0..2 {
+            runner.render_interleaved(&mut chunk);
+            restored = restored.max(feedback.level.load());
+        }
+        assert!(
+            restored > 0.2,
+            "a gap must restore the manual gain, level {restored}"
         );
     }
 
