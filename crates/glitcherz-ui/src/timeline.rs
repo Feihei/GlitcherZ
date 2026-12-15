@@ -85,6 +85,41 @@ const SELECTED: Color32 = Color32::from_rgb(240, 190, 80);
 /// Meter-change line / capsule tint on the ruler (Met M4).
 const METER_CHANGE_LINE: Color32 = Color32::from_rgb(200, 175, 90);
 
+/// The playhead, one colour for the ruler and every lane — and for the piano
+/// roll's ruler, note area and velocity lane.
+///
+/// The timeline's halves used to be different (gold above, red below), so the
+/// line looked like two markers whenever they were a pixel apart. White reads
+/// on the dark background, on the blue selection fill, on the green notes and
+/// on the gold loop brace alike; [`draw_playhead`] adds the dark halo that keeps
+/// it readable over a bright clip.
+pub const PLAYHEAD_COLOR: Color32 = Color32::WHITE;
+
+/// The playhead when the transport is stopped: the same white, dimmed, so the
+/// editor still shows where playback will start without shouting.
+pub const PLAYHEAD_IDLE: Color32 = Color32::from_gray(150);
+
+/// Draws one playhead segment top-to-bottom, with a translucent dark halo
+/// underneath so the bright core survives a clip, a note or the loop brace.
+///
+/// Callers pass the same screen x for their own strip, so the segments join into
+/// one line.
+pub(crate) fn draw_playhead(
+    painter: &egui::Painter,
+    x: f32,
+    top: f32,
+    bottom: f32,
+    width: f32,
+    color: Color32,
+) {
+    let line = [pos2(x, top), pos2(x, bottom)];
+    painter.line_segment(
+        line,
+        Stroke::new(width + 1.5, Color32::from_black_alpha(96)),
+    );
+    painter.line_segment(line, Stroke::new(width, color));
+}
+
 /// One selected clip, addressed across the arrangement (M4b).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ClipSel {
@@ -2306,9 +2341,18 @@ pub fn show(
 
             // ---- Playhead through the ruler. ----
             let ph_x = rect.left() + p.playhead_ticks * px_per_tick;
-            painter.line_segment(
-                [pos2(ph_x, rect.top()), pos2(ph_x, rect.bottom())],
-                Stroke::new(1.5, Color32::from_rgb(250, 220, 90)),
+            // Reach down across the ruler→rows gap (one item spacing, the value
+            // in force before the rows set their own spacing to zero), so the
+            // line meets the first lane's segment instead of breaking for 4 px.
+            // `ui.painter()` — not the ruler-clipped one — carries that extra
+            // length.
+            draw_playhead(
+                ui.painter(),
+                ph_x,
+                rect.top(),
+                rect.bottom() + ui.spacing().item_spacing.y,
+                1.5,
+                PLAYHEAD_COLOR,
             );
 
             let _ = response.on_hover_text(format!(
@@ -3417,6 +3461,65 @@ fn draw_waveform(
     }
 }
 
+/// A chip in a row header (the track-name cell or its ×), hand-painted at a
+/// **fixed** footprint.
+///
+/// `egui::Button` sizes itself to its caption (`add_sized` is a minimum, not a
+/// maximum), so a long track name ("sidestick01") widened its cell and the ×
+/// rendered 31 px wide against an 18 px budget. Either way the lane started
+/// right of the ruler's lane — the grid no longer lined up with the bar numbers
+/// and the playhead broke in two at the ruler boundary. Allocating the cell at
+/// exactly `size` and truncating the caption keeps every lane starting at the
+/// same x as the ruler.
+fn header_chip(
+    ui: &mut egui::Ui,
+    label: &str,
+    size: Vec2,
+    font_size: f32,
+    fill: Option<Color32>,
+    hover_text: &str,
+) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+    let visuals = ui.visuals();
+    let radius = visuals.widgets.inactive.corner_radius;
+    let fill = fill.unwrap_or(visuals.widgets.inactive.weak_bg_fill);
+    let text = visuals.text_color();
+    let painter = ui.painter_at(rect);
+    painter.rect_filled(rect, radius, fill);
+    painter.rect_stroke(
+        rect,
+        radius,
+        visuals.widgets.inactive.bg_stroke,
+        StrokeKind::Inside,
+    );
+    if resp.hovered() {
+        // One hover treatment for a plain and for a selected (tinted) chip.
+        painter.rect_filled(rect, radius, Color32::from_white_alpha(14));
+    }
+    // Inset by the button padding the native button would have used, so the
+    // caption keeps its old inset and truncates before the cell edge; centred
+    // like the button's own caption, so short labels look unchanged.
+    let pad = ui.spacing().button_padding;
+    let inner = rect.shrink2(Vec2::new(pad.x, pad.y));
+    let mut job = egui::text::LayoutJob::simple_singleline(
+        label.to_owned(),
+        FontId::proportional(font_size),
+        text,
+    );
+    job.wrap = egui::text::TextWrapping::truncate_at_width(inner.width().max(1.0));
+    let galley = painter.layout_job(job);
+    painter.galley(
+        Pos2::new(
+            inner.center().x - galley.size().x * 0.5,
+            inner.center().y - galley.size().y * 0.5,
+        ),
+        galley,
+        text,
+    );
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(hover_text.to_owned())
+}
+
 /// A row header's name cell: the name button, or — once a right-click opened
 /// the inline rename editor — a same-size singleline field (so opening it
 /// never re-lays-out the row). Enter or a click elsewhere commits through
@@ -3469,15 +3572,19 @@ fn track_header_cell(
             state.rename = None;
         }
     } else {
-        let mut btn = egui::Button::new(egui::RichText::new(name).size(11.0));
-        if let Some(fill) = selected_fill {
-            btn = btn.fill(fill);
-        }
         // F-063: the × delete button shares the header footprint with the
         // name cell — the column must keep matching the ruler's left spacer,
         // so the name cell narrows by the button plus one gap (the rename
         // editor above keeps the full width; its frame has no × beside it).
-        // The button ends a further `DEL_CLEARANCE` before the lane: egui
+        // The cell budget is `name_w + gap + DEL_W + DEL_CLEARANCE` and the
+        // lane follows one more gap, which is exactly the ruler's
+        // `HEADER_WIDTH + gap` — but only because **both** chips are
+        // hand-painted at their exact size. A native `egui::Button` sizes
+        // itself to its caption (`add_sized` is a minimum, not a maximum), so
+        // the × alone rendered 31 px wide against a 18 px budget and pushed
+        // every lane ~5 px right of the ruler: the lane grid no longer lined
+        // up with the bar numbers and the playhead broke in two at the ruler.
+        // The × also ends a further `DEL_CLEARANCE` before the lane: egui
         // grows a widget's interact rect by the interact radius, and the
         // precise (smaller) hit box wins — without the clearance the ×'s hot
         // zone bled into the lane's first pixels and a click meant to select
@@ -3486,9 +3593,14 @@ fn track_header_cell(
         const DEL_CLEARANCE: f32 = 8.0;
         let gap = ui.spacing().item_spacing.x;
         let name_w = (width - DEL_W - gap - DEL_CLEARANCE).max(30.0);
-        let resp = ui
-            .add_sized([name_w, height], btn)
-            .on_hover_text("Right-click to rename this track".to_owned());
+        let resp = header_chip(
+            ui,
+            name,
+            Vec2::new(name_w, height),
+            11.0,
+            selected_fill,
+            "Right-click to rename this track",
+        );
         if resp.clicked() {
             actions.push(select_action);
         }
@@ -3496,10 +3608,15 @@ fn track_header_cell(
             state.rename = Some((lane, index, raw_name));
             state.rename_focus = true;
         }
-        if ui
-            .add_sized([DEL_W, height], egui::Button::new("×"))
-            .on_hover_text("Delete this track (clips on it are removed)")
-            .clicked()
+        if header_chip(
+            ui,
+            "×",
+            Vec2::new(DEL_W, height),
+            12.0,
+            None,
+            "Delete this track (clips on it are removed)",
+        )
+        .clicked()
         {
             actions.push(TimelineAction::RemoveTrack { lane, track: index });
         }
@@ -4070,12 +4187,13 @@ fn lane_row<T: Placement>(
     // Playhead.
     let playhead_x = lane.left() + playhead_ticks * px_per_tick;
     if lane.left() <= playhead_x && playhead_x <= lane.right() {
-        painter.line_segment(
-            [
-                pos2(playhead_x, lane.top()),
-                pos2(playhead_x, lane.bottom()),
-            ],
-            Stroke::new(1.5, Color32::from_rgb(235, 90, 90)),
+        draw_playhead(
+            &painter,
+            playhead_x,
+            lane.top(),
+            lane.bottom(),
+            1.5,
+            PLAYHEAD_COLOR,
         );
     }
 

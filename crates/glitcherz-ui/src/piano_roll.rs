@@ -47,6 +47,7 @@ use eframe::egui;
 
 use crate::grid::GridValue;
 use crate::snap::Snap;
+use crate::timeline::{PLAYHEAD_COLOR, PLAYHEAD_IDLE, draw_playhead};
 use glitcherz_model::{
     ControlClip, CurveData, CurveInterp, MapSpec, MeterMap, MidiClip, MidiData, MidiTrack, Note,
     RandomizeOptions, StrumDirection, StrumOptions, TICKS_PER_BAR, TICKS_PER_QUARTER,
@@ -119,7 +120,7 @@ pub const CURVE_LANE_COLLAPSED_HEIGHT: f32 = 18.0;
 const LANE_TOGGLE: f32 = 12.0;
 
 /// Overlay-lane curve stroke and anchor colour: cool blue, distinct from the
-/// green notes and the yellow playhead so a curve never reads as a selection.
+/// green notes and the (white) playhead so a curve never reads as a selection.
 const CURVE_LINE: egui::Color32 = egui::Color32::from_rgb(110, 170, 235);
 const ANCHOR: egui::Color32 = egui::Color32::from_rgb(190, 220, 255);
 
@@ -2452,15 +2453,25 @@ pub fn show(
         }
     }
     // Playhead on the ruler: always drawn (clamped into the clip), so a
-    // stopped editor still shows where the transport is.
+    // stopped editor still shows where the transport is. Same white as the
+    // timeline's playhead (see `timeline::draw_playhead`), brighter and
+    // thicker while the transport runs. It runs down to the note area's top —
+    // one item spacing below the ruler — so the two segments meet instead of
+    // breaking for 4 px.
     let ruler_playhead = playhead_ticks.clamp(origin_tick as f32, (origin_tick + clip_span) as f32);
     let ruler_px = geom.x_abs(ruler_playhead);
-    ruler_painter.line_segment(
-        [
-            egui::pos2(ruler_px, ruler_rect.top()),
-            egui::pos2(ruler_px, ruler_rect.bottom()),
-        ],
-        egui::Stroke::new(if playing { 2.0 } else { 1.0 }, egui::Color32::YELLOW),
+    let (ruler_width, ruler_color) = if playing {
+        (2.0, PLAYHEAD_COLOR)
+    } else {
+        (1.0, PLAYHEAD_IDLE)
+    };
+    draw_playhead(
+        ui.painter(),
+        ruler_px,
+        ruler_rect.top(),
+        rect.top(),
+        ruler_width,
+        ruler_color,
     );
 
     // Ruler interaction: click / drag seeks (bar-snapped; Ctrl releases the
@@ -2837,13 +2848,19 @@ pub fn show(
     if let Some(local) = playhead_local(playhead_ticks, origin_tick, content_len, clip_span) {
         let x = geom.x_of(local + clip.source_offset as f32);
         let (width, color) = if playing {
-            (2.0, egui::Color32::YELLOW)
+            (2.0, PLAYHEAD_COLOR)
         } else {
-            (1.0, egui::Color32::from_rgb(150, 150, 60))
+            (1.0, PLAYHEAD_IDLE)
         };
-        painter.line_segment(
-            [egui::pos2(x, rect.top()), egui::pos2(x, rect.bottom())],
-            egui::Stroke::new(width, color),
+        // Across the gap into the velocity lane, so the line does not break
+        // between the notes and their velocities.
+        draw_playhead(
+            ui.painter(),
+            x,
+            rect.top(),
+            rect.bottom() + ui.spacing().item_spacing.y,
+            width,
+            color,
         );
     }
 
@@ -2891,16 +2908,17 @@ pub fn show(
         if let Some(local) = playhead_local(playhead_ticks, origin_tick, content_len, clip_span) {
             let x = lane_geom.x_of(local + clip.source_offset as f32);
             let (width, color) = if playing {
-                (2.0, egui::Color32::YELLOW)
+                (2.0, PLAYHEAD_COLOR)
             } else {
-                (1.0, egui::Color32::from_rgb(150, 150, 60))
+                (1.0, PLAYHEAD_IDLE)
             };
-            lane_painter.line_segment(
-                [
-                    egui::pos2(x, lane_rect.top()),
-                    egui::pos2(x, lane_rect.bottom()),
-                ],
-                egui::Stroke::new(width, color),
+            draw_playhead(
+                &lane_painter,
+                x,
+                lane_rect.top(),
+                lane_rect.bottom(),
+                width,
+                color,
             );
         }
     }

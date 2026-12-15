@@ -1,23 +1,44 @@
-//! Timeline playhead geometry: every lane kind must start its content at the
-//! same x (so the playhead is one straight vertical line), and adjacent lanes
-//! must butt together vertically (so the per-lane segments join).
+//! Timeline playhead geometry: the ruler and every lane must draw the playhead
+//! at the same x (one straight vertical line, not two markers a few pixels
+//! apart), and adjacent lanes must butt together vertically (so the per-lane
+//! segments join).
+//!
+//! The track names are deliberately of wildly different widths (`piano` vs
+//! `sidestick01`): the header column has a fixed footprint and truncates the
+//! caption, so a long name must not push its lane — and the playhead segment
+//! drawn from `lane.left()` — sideways out of the column.
 
 use eframe::egui;
 use glitcherz_model::{AudioTrack, ControlTrack, MidiTrack, SongLoop, TICKS_PER_BAR};
-use glitcherz_ui::timeline::{self, TimelineParams, TimelineState};
+use glitcherz_ui::timeline::{self, PLAYHEAD_COLOR, TimelineParams, TimelineState};
 
 const SCREEN: egui::Vec2 = egui::vec2(1000.0, 600.0);
 const PLAYHEAD: f32 = 2.0 * TICKS_PER_BAR as f32;
-const PLAYHEAD_COLOR: egui::Color32 = egui::Color32::from_rgb(235, 90, 90);
+
+fn midi_track(name: &str) -> MidiTrack {
+    MidiTrack {
+        name: name.to_owned(),
+        ..MidiTrack::default()
+    }
+}
 
 #[test]
 fn playhead_segments_share_one_x_and_join_vertically() {
     let ctx = egui::Context::default();
     let mut state = TimelineState::default();
     let mut router = glitcherz_ui::focus::FocusRouter::new();
-    let midi = vec![MidiTrack::default(), MidiTrack::default()];
-    let control = vec![ControlTrack::default()];
-    let audio = vec![AudioTrack::default()];
+    let midi = vec![
+        midi_track("piano"),
+        midi_track("sidestick01 with a long name"),
+    ];
+    let control = vec![ControlTrack {
+        name: "Curve 1 with a rather long custom name".to_owned(),
+        ..ControlTrack::default()
+    }];
+    let audio = vec![AudioTrack {
+        name: "A".to_owned(),
+        ..AudioTrack::default()
+    }];
     let loop_range = SongLoop::default();
     let raw = egui::RawInput {
         screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, SCREEN)),
@@ -57,6 +78,8 @@ fn playhead_segments_share_one_x_and_join_vertically() {
     });
     out.textures_delta.clear();
 
+    // One segment per lane, plus the ruler's own segment above them; both use
+    // the same colour now, so they are told apart by y.
     let mut segments = Vec::new();
     for clipped in &out.shapes {
         if let egui::Shape::LineSegment { points, stroke } = &clipped.shape
@@ -69,23 +92,30 @@ fn playhead_segments_share_one_x_and_join_vertically() {
 
     assert_eq!(
         segments.len(),
-        4,
-        "one playhead segment per lane (2 MIDI + 1 control + 1 audio)"
+        5,
+        "one playhead segment in the ruler plus one per lane (2 MIDI + 1 control + 1 audio)"
     );
     segments.sort_by(|a, b| a.1.total_cmp(&b.1));
     let x = segments[0].0;
-    for (ix, _, _) in &segments {
+    for (ix, top, _) in &segments {
         assert!(
             (*ix - x).abs() < 0.01,
-            "playhead x drifted between lanes: {ix} vs {x}"
+            "playhead x drifted at y={top}: {ix} vs {x}"
         );
     }
-    // The two MIDI lanes are adjacent in the arrangement: their segments must
-    // touch (no inter-row gap), i.e. the line is continuous through them.
-    assert!(
-        (segments[0].2 - segments[1].1).abs() < 0.01,
-        "adjacent MIDI lanes leave a gap: {} vs {}",
-        segments[0].2,
-        segments[1].1
-    );
+    // The ruler segment is the topmost. It must reach the first lane (the ruler
+    // deliberately paints across its 4 px gap to the rows), and the two MIDI
+    // lanes are adjacent in the arrangement, so those three touch. The control
+    // and audio lanes sit under their section labels, which own that space.
+    for (pair, what) in [
+        ((&segments[0], &segments[1]), "ruler to first lane"),
+        ((&segments[1], &segments[2]), "MIDI lane to MIDI lane"),
+    ] {
+        assert!(
+            (pair.0.2 - pair.1.1).abs() < 0.01,
+            "playhead leaves a gap ({what}) between y={} and y={}",
+            pair.0.2,
+            pair.1.1
+        );
+    }
 }
