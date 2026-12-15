@@ -66,8 +66,8 @@ end = ceil_to_bar(max(MIDI/control start+span, audio start + audio_clip_span_tic
 - `crates/glitcherz-ui/src/transport.rs`：`arrangement_end_ticks`（+ audio）、`push_arrangement_floor`。
 - `crates/glitcherz-ui/src/voices.rs` / `engine_sync.rs`：floor 推送时机。
 - `crates/glitcherz-ui/src/timeline.rs`：`draw_waveform`（窗口映射）、`draw_crop_teeth`（三态共用）、`lane_row` 的 `waveform_of` 返回窗口、audio 行的裁剪标记。
-- `crates/glitcherz-ui/src/editing.rs`：`control_editor_body`（ruler / 网格 / 播放头 / seek；F-049 已删除，规则并入卷帘）、`edit_target_strip`。
-- `crates/glitcherz-ui/src/status_bar.rs` / `lib.rs`：`Editor` 标签、`edit_target_strip` 调用。
+- `crates/glitcherz-ui/src/editing.rs`：`control_editor_body`（ruler / 网格 / 播放头 / seek；F-049 已删除，规则并入卷帘）、`edit_target_strip`（2026-12-15 已删除，与卷帘自带 chip 条重复，只留后者）。
+- `crates/glitcherz-ui/src/status_bar.rs` / `lib.rs`：`Editor` 标签（`edit_target_strip` 的调用点随之删除）。
 - `docs/`：tab 名称同步。
 
 ## 5. 验收

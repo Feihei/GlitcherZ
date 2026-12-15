@@ -11,7 +11,7 @@ impl GlitcherZApp {
     /// opens or closes anything itself — with no editable clip selected it
     /// states that and points back at the Timeline, like the Inspector does.
     pub(crate) fn edit_panel(&mut self, ui: &mut egui::Ui) {
-        // Cloned rather than borrowed: the body needs `&mut self` (focus chip
+        // Cloned rather than borrowed: the body needs `&mut self` (its chip
         // strip, roll state), and a roll subject is a handful of indices.
         let Some(subject) = self.edit_clip.clone() else {
             let audio_only = !self.timeline_state.selection.is_empty();
@@ -37,11 +37,9 @@ impl GlitcherZApp {
             });
             return;
         };
-        // F-048: a mixed selection (MIDI + curve clips) gets one chip per
-        // editable clip, so the two focuses are a click apart.
-        self.edit_target_strip(ui);
         // F-049: one body for every focus — the roll canvas renders notes or
-        // a curve depending on the focus's lane.
+        // a curve depending on the focus's lane, and its own `editing` chip row
+        // (context ≥ 2) is the one place that switches focus.
         self.editor_body(ui, &subject);
     }
 

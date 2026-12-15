@@ -390,7 +390,7 @@ spec `.agents/spec/dual-audio-input.md`。目标不是「加一个效果器」�
 - **波形裁剪预览**：`draw_waveform` 新增 `(source_offset, source_len)`，峰值索引按窗口切片（`offset / file_secs × peaks.len()`）再列化；此前把整个文件铺满 rect，裁剪后预览像"整段挤压"。`lane_row` 的 `waveform_of` 改为 `Option<(Arc<SampleData>, f64, f64)>`。
 - **裁剪锯齿**：`draw_content_extent` 的锯齿段抽成 `draw_crop_teeth(painter, rect, left, right)`，MIDI / control 行为不变；audio 行 `clip_body` 按 `source_offset > 0` / `window_end < 文件时长` 调用（拿不到样本时只判左缘）。
 - **曲线编辑器时间轴**：`control_editor_body` 画布顶部加 16 px ruler（小节号 + 点击 `seek_ticks`），曲线区按 `MeterMap` 画小节线（gray 52）/ 拍线（gray 34，拍宽 < 6 px 时省略），并画播放头（播放黄 / 停止暗黄）。`base = clip.start_ticks − clip.source_offset` 把内容周期映射到绝对位置；曲线编辑（加点 / 拖点 / 右键删点）限定在 canvas 内，ruler 点击不会落锚点。
-- **编辑目标 chips**：新增 `GlitcherZApp::edit_target_strip`，选区含 ≥ 2 个可编辑 clip 时在 Editor 顶部列出 MIDI + curve（`editing` 标签），点击走 `set_edit_target` / `set_control_edit_target`；此前目标只跟"最后选中"，混选时够不到 curve。
+- **编辑目标 chips**：新增 `GlitcherZApp::edit_target_strip`，选区含 ≥ 2 个可编辑 clip 时在 Editor 顶部列出 MIDI + curve（`editing` 标签），点击走 `set_edit_target` / `set_control_edit_target`；此前目标只跟"最后选中"，混选时够不到 curve。**2026-12-15 合并**：F-049 之后卷帘自带的 chip 条（`subject.context()`）本来就含两条 lane，两行等于同一张列表画两遍，故删除 `edit_target_strip`——Editor 只剩 `editor_body` 里那一条，标签统一为 `editing`，切换仍是 chip 点击 / `Ctrl+Tab`（`set_roll_focus`，纯 view-state）。超出 `MAX_ROLL_CONTEXT` 的 clip 不再有 chip，只留"not shown"状态提示。
 - **命名**：`MainView::Edit` 标签与占位标题改为 `Editor`（`Edit` 留给 `File / Edit` 菜单）；`docs/README.md` / `manual.md` / `shortcuts.md` 同步。
 - **测试**：`a_velocity_drag_hits_one_bar_not_every_note_under_the_tick`（长音符 + 后置音符只命中后者；空 lane 无目标；柱宽 3–8 px 与绘制一致）。
 

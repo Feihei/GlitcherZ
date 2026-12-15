@@ -139,88 +139,6 @@ impl GlitcherZApp {
         }
     }
 
-    /// F-048: one chip per editable clip in the timeline selection — MIDI and
-    /// curve clips side by side.
-    ///
-    /// The tab used to follow only the **last** selected clip, so a mixed
-    /// selection (a MIDI clip plus a curve clip) could not reach the curve
-    /// editor without re-selecting it in the Timeline. With two or more
-    /// editable clips the strip appears; a single one keeps the plain header
-    /// (the roll's own chip strip already covers multi-clip focus).
-    pub(crate) fn edit_target_strip(&mut self, ui: &mut egui::Ui) {
-        let editable: Vec<(timeline::ClipSel, String)> = {
-            let project = self.project();
-            self.edit_selection
-                .iter()
-                .filter_map(|sel| match sel.lane {
-                    timeline::TimelineLane::Midi => {
-                        let clip = project.midi_tracks.get(sel.track)?.clips.get(sel.clip)?;
-                        let name = self.track_label(sel.track);
-                        Some((
-                            *sel,
-                            format!(
-                                "{name} · bar {}",
-                                project.bar_beat_at(clip.start_ticks).0 + 1
-                            ),
-                        ))
-                    }
-                    timeline::TimelineLane::Control => {
-                        let clip = project.control_tracks.get(sel.track)?.clips.get(sel.clip)?;
-                        let name = project.control_tracks[sel.track].name.clone();
-                        let name = if name.is_empty() {
-                            format!("Curve {}", sel.track + 1)
-                        } else {
-                            name
-                        };
-                        Some((
-                            *sel,
-                            format!(
-                                "{name} · bar {}",
-                                project.bar_beat_at(clip.start_ticks).0 + 1
-                            ),
-                        ))
-                    }
-                    timeline::TimelineLane::Audio => None,
-                })
-                .collect()
-        };
-        if editable.len() < 2 {
-            return;
-        }
-        let current = self.edit_clip.as_ref().map(|subject| subject.focus());
-        let mut pick: Option<timeline::ClipSel> = None;
-        ui.horizontal_wrapped(|ui| {
-            ui.add(egui::Label::new(egui::RichText::new("editing").weak()));
-            for (sel, label) in &editable {
-                let lane = match sel.lane {
-                    timeline::TimelineLane::Midi => piano_roll::RollLane::Midi,
-                    timeline::TimelineLane::Control => piano_roll::RollLane::Control,
-                    timeline::TimelineLane::Audio => continue,
-                };
-                let chosen = current.is_some_and(|focus| {
-                    focus.lane == lane && focus.track == sel.track && focus.clip == sel.clip
-                });
-                if ui
-                    .selectable_label(chosen, label)
-                    .on_hover_text("Edit this clip in the Editor")
-                    .clicked()
-                    && !chosen
-                {
-                    pick = Some(*sel);
-                }
-            }
-        });
-        if let Some(sel) = pick {
-            match sel.lane {
-                timeline::TimelineLane::Midi => self.set_edit_target(sel.track, sel.clip),
-                timeline::TimelineLane::Control => {
-                    self.set_control_edit_target(sel.track, sel.clip);
-                }
-                timeline::TimelineLane::Audio => {}
-            }
-        }
-    }
-
     /// One-line chip text for a context clip (P3; F-049 covers both lanes):
     /// "track · bar N", so the chips read the same for notes and curves.
     fn clip_chip_label(&self, clip: piano_roll::ClipRef) -> Option<String> {
@@ -356,14 +274,16 @@ impl GlitcherZApp {
                 self.set_control_edit_target(track, next);
             }
         }
-        // P3 (D7): the focus chip strip. Ghosts are read-only and never take
-        // clicks, so focus is switched *here* — a chip click or Tab/Shift+Tab.
+        // P3 (D7): the focus chip strip — the Editor's one and only target
+        // switcher (F-048's separate strip was the same list twice; F-049
+        // merged both lanes here). Ghosts are read-only and never take
+        // clicks, so focus is switched *here* — a chip click or Ctrl+Tab.
         // Clicking a ghost would re-open the "empty drag = marquee" ambiguity
-        // M4 spent a whole spec closing. F-049: the chips cover both lanes.
+        // M4 spent a whole spec closing.
         if subject.context().len() > 1 {
             let mut switch: Option<piano_roll::ClipRef> = None;
             ui.horizontal_wrapped(|ui| {
-                ui.add(egui::Label::new(egui::RichText::new("showing").weak()));
+                ui.add(egui::Label::new(egui::RichText::new("editing").weak()));
                 for clip in subject.context() {
                     let Some(label) = self.clip_chip_label(*clip) else {
                         continue;
